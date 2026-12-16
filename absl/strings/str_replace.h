@@ -38,12 +38,16 @@
 #ifndef ABSL_STRINGS_STR_REPLACE_H_
 #define ABSL_STRINGS_STR_REPLACE_H_
 
+#include <cstddef>
+#include <initializer_list>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "absl/base/attributes.h"
+#include "absl/base/config.h"
 #include "absl/base/nullability.h"
+#include "absl/strings/internal/string_search.h"
 #include "absl/strings/string_view.h"
 
 namespace absl {
@@ -166,7 +170,7 @@ std::vector<ViableSubstitution> FindSubstitutions(
     using std::get;
     absl::string_view old(get<0>(rep));
 
-    size_t pos = s.find(old);
+    size_t pos = strings_internal::FindSubstring(s, old);
     if (pos == s.npos) continue;
 
     // Ignore attempts to replace "". This condition is almost never true,

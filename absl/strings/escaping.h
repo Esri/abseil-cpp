@@ -23,12 +23,12 @@
 #ifndef ABSL_STRINGS_ESCAPING_H_
 #define ABSL_STRINGS_ESCAPING_H_
 
+#include <cassert>
 #include <cstddef>
 #include <optional>
 #include <string>
-#include <vector>
 
-#include "absl/base/attributes.h"
+#include "absl/base/config.h"
 #include "absl/base/macros.h"
 #include "absl/base/nullability.h"
 #include "absl/strings/ascii.h"
@@ -154,7 +154,8 @@ WebSafeBase64Escape(absl::string_view src, std::string* absl_nonnull dest) {
 // equivalent, writing it to a `dest` buffer, returning `true` on success. If
 // `src` contains invalid characters, `dest` is cleared and returns `false`.
 // If padding is included (note that `Base64Escape()` does produce it), it must
-// be correct. In the padding, '=' and '.' are treated identically.
+// be correct. In the padding, '=' and '.' are treated identically. `src` and
+// `*dest` must not overlap.
 bool Base64Unescape(absl::string_view src, std::string* absl_nonnull dest);
 
 // WebSafeBase64Unescape()
@@ -164,7 +165,7 @@ bool Base64Unescape(absl::string_view src, std::string* absl_nonnull dest);
 // success. If `src` contains invalid characters, `dest` is cleared and returns
 // `false`. If padding is included (note that `WebSafeBase64Escape()` does not
 // produce it), it must be correct. In the padding, '=' and '.' are treated
-// identically.
+// identically. `src` and `*dest` must not overlap.
 bool WebSafeBase64Unescape(absl::string_view src,
                            std::string* absl_nonnull dest);
 
@@ -182,7 +183,7 @@ bool WebSafeBase64Unescape(absl::string_view src,
 // Converts an ASCII hex string into bytes, returning binary data of length
 // `from.size()/2`. The input must be valid hexadecimal data, otherwise the
 // return value is unspecified.
-ABSL_DEPRECATED("Use the HexStringToBytes() that returns a bool")
+[[deprecated("Use the HexStringToBytes() that returns a bool")]]
 std::string HexStringToBytes(absl::string_view from);
 
 // BytesToHexString()

@@ -11,11 +11,20 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// -----------------------------------------------------------------------------
+// File: btree_test.cc
+// -----------------------------------------------------------------------------
+//
+// General tests for btree containers without many diverse value types.
+// NOTE: There are more tests in btree_instantiate_test.cc that test
+// diverse value types.
 
 #include "absl/container/btree_test.h"
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <iostream>
@@ -25,7 +34,7 @@
 #include <memory>
 #include <numeric>
 #include <optional>
-#include <stdexcept>
+#include <set>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -34,22 +43,18 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "absl/algorithm/container.h"
-#include "absl/base/internal/raw_logging.h"
-#include "absl/base/macros.h"
+#include "absl/base/config.h"
 #include "absl/container/btree_map.h"
 #include "absl/container/btree_set.h"
 #include "absl/container/internal/test_allocator.h"
 #include "absl/container/internal/test_instance_tracker.h"
-#include "absl/flags/flag.h"
 #include "absl/hash/hash_testing.h"
-#include "absl/memory/memory.h"
 #include "absl/random/random.h"
+#include "absl/strings/cord.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/compare.h"
-
-ABSL_FLAG(int, test_values, 10000, "The number of values to use for tests");
 
 namespace absl {
 ABSL_NAMESPACE_BEGIN
@@ -66,690 +71,18 @@ using ::testing::IsNull;
 using ::testing::Pair;
 using ::testing::SizeIs;
 
-template <typename T, typename U>
-void CheckPairEquals(const T &x, const U &y) {
-  ABSL_INTERNAL_CHECK(x == y, "Values are unequal.");
-}
-
-template <typename T, typename U, typename V, typename W>
-void CheckPairEquals(const std::pair<T, U> &x, const std::pair<V, W> &y) {
-  CheckPairEquals(x.first, y.first);
-  CheckPairEquals(x.second, y.second);
-}
 }  // namespace
 
-// The base class for a sorted associative container checker. TreeType is the
-// container type to check and CheckerType is the container type to check
-// against. TreeType is expected to be btree_{set,map,multiset,multimap} and
-// CheckerType is expected to be {set,map,multiset,multimap}.
-template <typename TreeType, typename CheckerType>
-class base_checker {
- public:
-  using key_type = typename TreeType::key_type;
-  using value_type = typename TreeType::value_type;
-  using key_compare = typename TreeType::key_compare;
-  using pointer = typename TreeType::pointer;
-  using const_pointer = typename TreeType::const_pointer;
-  using reference = typename TreeType::reference;
-  using const_reference = typename TreeType::const_reference;
-  using size_type = typename TreeType::size_type;
-  using difference_type = typename TreeType::difference_type;
-  using iterator = typename TreeType::iterator;
-  using const_iterator = typename TreeType::const_iterator;
-  using reverse_iterator = typename TreeType::reverse_iterator;
-  using const_reverse_iterator = typename TreeType::const_reverse_iterator;
-
- public:
-  base_checker() : const_tree_(tree_) {}
-  base_checker(const base_checker &other)
-      : tree_(other.tree_), const_tree_(tree_), checker_(other.checker_) {}
-  template <typename InputIterator>
-  base_checker(InputIterator b, InputIterator e)
-      : tree_(b, e), const_tree_(tree_), checker_(b, e) {}
-
-  iterator begin() { return tree_.begin(); }
-  const_iterator begin() const { return tree_.begin(); }
-  iterator end() { return tree_.end(); }
-  const_iterator end() const { return tree_.end(); }
-  reverse_iterator rbegin() { return tree_.rbegin(); }
-  const_reverse_iterator rbegin() const { return tree_.rbegin(); }
-  reverse_iterator rend() { return tree_.rend(); }
-  const_reverse_iterator rend() const { return tree_.rend(); }
-
-  template <typename IterType, typename CheckerIterType>
-  IterType iter_check(IterType tree_iter, CheckerIterType checker_iter) const {
-    if (tree_iter == tree_.end()) {
-      ABSL_INTERNAL_CHECK(checker_iter == checker_.end(),
-                          "Checker iterator not at end.");
-    } else {
-      CheckPairEquals(*tree_iter, *checker_iter);
-    }
-    return tree_iter;
-  }
-  template <typename IterType, typename CheckerIterType>
-  IterType riter_check(IterType tree_iter, CheckerIterType checker_iter) const {
-    if (tree_iter == tree_.rend()) {
-      ABSL_INTERNAL_CHECK(checker_iter == checker_.rend(),
-                          "Checker iterator not at rend.");
-    } else {
-      CheckPairEquals(*tree_iter, *checker_iter);
-    }
-    return tree_iter;
-  }
-  void value_check(const value_type &v) {
-    typename KeyOfValue<typename TreeType::key_type,
-                        typename TreeType::value_type>::type key_of_value;
-    const key_type &key = key_of_value(v);
-    CheckPairEquals(*find(key), v);
-    lower_bound(key);
-    upper_bound(key);
-    equal_range(key);
-    contains(key);
-    count(key);
-  }
-  void erase_check(const key_type &key) {
-    EXPECT_FALSE(tree_.contains(key));
-    EXPECT_EQ(tree_.find(key), const_tree_.end());
-    EXPECT_FALSE(const_tree_.contains(key));
-    EXPECT_EQ(const_tree_.find(key), tree_.end());
-    EXPECT_EQ(tree_.equal_range(key).first,
-              const_tree_.equal_range(key).second);
-  }
-
-  iterator lower_bound(const key_type &key) {
-    return iter_check(tree_.lower_bound(key), checker_.lower_bound(key));
-  }
-  const_iterator lower_bound(const key_type &key) const {
-    return iter_check(tree_.lower_bound(key), checker_.lower_bound(key));
-  }
-  iterator upper_bound(const key_type &key) {
-    return iter_check(tree_.upper_bound(key), checker_.upper_bound(key));
-  }
-  const_iterator upper_bound(const key_type &key) const {
-    return iter_check(tree_.upper_bound(key), checker_.upper_bound(key));
-  }
-  std::pair<iterator, iterator> equal_range(const key_type &key) {
-    std::pair<typename CheckerType::iterator, typename CheckerType::iterator>
-        checker_res = checker_.equal_range(key);
-    std::pair<iterator, iterator> tree_res = tree_.equal_range(key);
-    iter_check(tree_res.first, checker_res.first);
-    iter_check(tree_res.second, checker_res.second);
-    return tree_res;
-  }
-  std::pair<const_iterator, const_iterator> equal_range(
-      const key_type &key) const {
-    std::pair<typename CheckerType::const_iterator,
-              typename CheckerType::const_iterator>
-        checker_res = checker_.equal_range(key);
-    std::pair<const_iterator, const_iterator> tree_res = tree_.equal_range(key);
-    iter_check(tree_res.first, checker_res.first);
-    iter_check(tree_res.second, checker_res.second);
-    return tree_res;
-  }
-  iterator find(const key_type &key) {
-    return iter_check(tree_.find(key), checker_.find(key));
-  }
-  const_iterator find(const key_type &key) const {
-    return iter_check(tree_.find(key), checker_.find(key));
-  }
-  bool contains(const key_type &key) const { return find(key) != end(); }
-  size_type count(const key_type &key) const {
-    size_type res = checker_.count(key);
-    EXPECT_EQ(res, tree_.count(key));
-    return res;
-  }
-
-  base_checker &operator=(const base_checker &other) {
-    tree_ = other.tree_;
-    checker_ = other.checker_;
-    return *this;
-  }
-
-  int erase(const key_type &key) {
-    int size = tree_.size();
-    int res = checker_.erase(key);
-    EXPECT_EQ(res, tree_.count(key));
-    EXPECT_EQ(res, tree_.erase(key));
-    EXPECT_EQ(tree_.count(key), 0);
-    EXPECT_EQ(tree_.size(), size - res);
-    erase_check(key);
-    return res;
-  }
-  iterator erase(iterator iter) {
-    key_type key = iter.key();
-    int size = tree_.size();
-    int count = tree_.count(key);
-    auto checker_iter = checker_.lower_bound(key);
-    for (iterator tmp(tree_.lower_bound(key)); tmp != iter; ++tmp) {
-      ++checker_iter;
-    }
-    auto checker_next = checker_iter;
-    ++checker_next;
-    checker_.erase(checker_iter);
-    iter = tree_.erase(iter);
-    EXPECT_EQ(tree_.size(), checker_.size());
-    EXPECT_EQ(tree_.size(), size - 1);
-    EXPECT_EQ(tree_.count(key), count - 1);
-    if (count == 1) {
-      erase_check(key);
-    }
-    return iter_check(iter, checker_next);
-  }
-
-  void erase(iterator begin, iterator end) {
-    int size = tree_.size();
-    int count = std::distance(begin, end);
-    auto checker_begin = checker_.lower_bound(begin.key());
-    for (iterator tmp(tree_.lower_bound(begin.key())); tmp != begin; ++tmp) {
-      ++checker_begin;
-    }
-    auto checker_end =
-        end == tree_.end() ? checker_.end() : checker_.lower_bound(end.key());
-    if (end != tree_.end()) {
-      for (iterator tmp(tree_.lower_bound(end.key())); tmp != end; ++tmp) {
-        ++checker_end;
-      }
-    }
-    const auto checker_ret = checker_.erase(checker_begin, checker_end);
-    const auto tree_ret = tree_.erase(begin, end);
-    EXPECT_EQ(std::distance(checker_.begin(), checker_ret),
-              std::distance(tree_.begin(), tree_ret));
-    EXPECT_EQ(tree_.size(), checker_.size());
-    EXPECT_EQ(tree_.size(), size - count);
-  }
-
-  void clear() {
-    tree_.clear();
-    checker_.clear();
-  }
-  void swap(base_checker &other) {
-    tree_.swap(other.tree_);
-    checker_.swap(other.checker_);
-  }
-
-  void verify() const {
-    tree_.verify();
-    EXPECT_EQ(tree_.size(), checker_.size());
-
-    // Move through the forward iterators using increment.
-    auto checker_iter = checker_.begin();
-    const_iterator tree_iter(tree_.begin());
-    for (; tree_iter != tree_.end(); ++tree_iter, ++checker_iter) {
-      CheckPairEquals(*tree_iter, *checker_iter);
-    }
-
-    // Move through the forward iterators using decrement.
-    for (int n = tree_.size() - 1; n >= 0; --n) {
-      iter_check(tree_iter, checker_iter);
-      --tree_iter;
-      --checker_iter;
-    }
-    EXPECT_EQ(tree_iter, tree_.begin());
-    EXPECT_EQ(checker_iter, checker_.begin());
-
-    // Move through the reverse iterators using increment.
-    auto checker_riter = checker_.rbegin();
-    const_reverse_iterator tree_riter(tree_.rbegin());
-    for (; tree_riter != tree_.rend(); ++tree_riter, ++checker_riter) {
-      CheckPairEquals(*tree_riter, *checker_riter);
-    }
-
-    // Move through the reverse iterators using decrement.
-    for (int n = tree_.size() - 1; n >= 0; --n) {
-      riter_check(tree_riter, checker_riter);
-      --tree_riter;
-      --checker_riter;
-    }
-    EXPECT_EQ(tree_riter, tree_.rbegin());
-    EXPECT_EQ(checker_riter, checker_.rbegin());
-  }
-
-  const TreeType &tree() const { return tree_; }
-
-  size_type size() const {
-    EXPECT_EQ(tree_.size(), checker_.size());
-    return tree_.size();
-  }
-  size_type max_size() const { return tree_.max_size(); }
-  bool empty() const {
-    EXPECT_EQ(tree_.empty(), checker_.empty());
-    return tree_.empty();
-  }
-
- protected:
-  TreeType tree_;
-  const TreeType &const_tree_;
-  CheckerType checker_;
-};
-
 namespace {
-// A checker for unique sorted associative containers. TreeType is expected to
-// be btree_{set,map} and CheckerType is expected to be {set,map}.
-template <typename TreeType, typename CheckerType>
-class unique_checker : public base_checker<TreeType, CheckerType> {
-  using super_type = base_checker<TreeType, CheckerType>;
-
- public:
-  using iterator = typename super_type::iterator;
-  using value_type = typename super_type::value_type;
-
- public:
-  unique_checker() : super_type() {}
-  unique_checker(const unique_checker &other) : super_type(other) {}
-  template <class InputIterator>
-  unique_checker(InputIterator b, InputIterator e) : super_type(b, e) {}
-  unique_checker &operator=(const unique_checker &) = default;
-
-  // Insertion routines.
-  std::pair<iterator, bool> insert(const value_type &v) {
-    int size = this->tree_.size();
-    std::pair<typename CheckerType::iterator, bool> checker_res =
-        this->checker_.insert(v);
-    std::pair<iterator, bool> tree_res = this->tree_.insert(v);
-    CheckPairEquals(*tree_res.first, *checker_res.first);
-    EXPECT_EQ(tree_res.second, checker_res.second);
-    EXPECT_EQ(this->tree_.size(), this->checker_.size());
-    EXPECT_EQ(this->tree_.size(), size + tree_res.second);
-    return tree_res;
-  }
-  iterator insert(iterator position, const value_type &v) {
-    int size = this->tree_.size();
-    std::pair<typename CheckerType::iterator, bool> checker_res =
-        this->checker_.insert(v);
-    iterator tree_res = this->tree_.insert(position, v);
-    CheckPairEquals(*tree_res, *checker_res.first);
-    EXPECT_EQ(this->tree_.size(), this->checker_.size());
-    EXPECT_EQ(this->tree_.size(), size + checker_res.second);
-    return tree_res;
-  }
-  template <typename InputIterator>
-  void insert(InputIterator b, InputIterator e) {
-    for (; b != e; ++b) {
-      insert(*b);
-    }
-  }
-};
-
-// A checker for multiple sorted associative containers. TreeType is expected
-// to be btree_{multiset,multimap} and CheckerType is expected to be
-// {multiset,multimap}.
-template <typename TreeType, typename CheckerType>
-class multi_checker : public base_checker<TreeType, CheckerType> {
-  using super_type = base_checker<TreeType, CheckerType>;
-
- public:
-  using iterator = typename super_type::iterator;
-  using value_type = typename super_type::value_type;
-
- public:
-  multi_checker() : super_type() {}
-  multi_checker(const multi_checker &other) : super_type(other) {}
-  template <class InputIterator>
-  multi_checker(InputIterator b, InputIterator e) : super_type(b, e) {}
-  multi_checker &operator=(const multi_checker &) = default;
-
-  // Insertion routines.
-  iterator insert(const value_type &v) {
-    int size = this->tree_.size();
-    auto checker_res = this->checker_.insert(v);
-    iterator tree_res = this->tree_.insert(v);
-    CheckPairEquals(*tree_res, *checker_res);
-    EXPECT_EQ(this->tree_.size(), this->checker_.size());
-    EXPECT_EQ(this->tree_.size(), size + 1);
-    return tree_res;
-  }
-  iterator insert(iterator position, const value_type &v) {
-    int size = this->tree_.size();
-    auto checker_res = this->checker_.insert(v);
-    iterator tree_res = this->tree_.insert(position, v);
-    CheckPairEquals(*tree_res, *checker_res);
-    EXPECT_EQ(this->tree_.size(), this->checker_.size());
-    EXPECT_EQ(this->tree_.size(), size + 1);
-    return tree_res;
-  }
-  template <typename InputIterator>
-  void insert(InputIterator b, InputIterator e) {
-    for (; b != e; ++b) {
-      insert(*b);
-    }
-  }
-};
-
-template <typename T, typename V>
-void DoTest(const char *name, T *b, const std::vector<V> &values) {
-  typename KeyOfValue<typename T::key_type, V>::type key_of_value;
-
-  T &mutable_b = *b;
-  const T &const_b = *b;
-
-  // Test insert.
-  for (int i = 0; i < values.size(); ++i) {
-    mutable_b.insert(values[i]);
-    mutable_b.value_check(values[i]);
-  }
-  ASSERT_EQ(mutable_b.size(), values.size());
-
-  const_b.verify();
-
-  // Test copy constructor.
-  T b_copy(const_b);
-  EXPECT_EQ(b_copy.size(), const_b.size());
-  for (int i = 0; i < values.size(); ++i) {
-    CheckPairEquals(*b_copy.find(key_of_value(values[i])), values[i]);
-  }
-
-  // Test range constructor.
-  T b_range(const_b.begin(), const_b.end());
-  EXPECT_EQ(b_range.size(), const_b.size());
-  for (int i = 0; i < values.size(); ++i) {
-    CheckPairEquals(*b_range.find(key_of_value(values[i])), values[i]);
-  }
-
-  // Test range insertion for values that already exist.
-  b_range.insert(b_copy.begin(), b_copy.end());
-  b_range.verify();
-
-  // Test range insertion for new values.
-  b_range.clear();
-  b_range.insert(b_copy.begin(), b_copy.end());
-  EXPECT_EQ(b_range.size(), b_copy.size());
-  for (int i = 0; i < values.size(); ++i) {
-    CheckPairEquals(*b_range.find(key_of_value(values[i])), values[i]);
-  }
-
-  // Test assignment to self. Nothing should change.
-  b_range.operator=(b_range);
-  EXPECT_EQ(b_range.size(), b_copy.size());
-
-  // Test assignment of new values.
-  b_range.clear();
-  b_range = b_copy;
-  EXPECT_EQ(b_range.size(), b_copy.size());
-
-  // Test swap.
-  b_range.clear();
-  b_range.swap(b_copy);
-  EXPECT_EQ(b_copy.size(), 0);
-  EXPECT_EQ(b_range.size(), const_b.size());
-  for (int i = 0; i < values.size(); ++i) {
-    CheckPairEquals(*b_range.find(key_of_value(values[i])), values[i]);
-  }
-  b_range.swap(b_copy);
-
-  // Test non-member function swap.
-  swap(b_range, b_copy);
-  EXPECT_EQ(b_copy.size(), 0);
-  EXPECT_EQ(b_range.size(), const_b.size());
-  for (int i = 0; i < values.size(); ++i) {
-    CheckPairEquals(*b_range.find(key_of_value(values[i])), values[i]);
-  }
-  swap(b_range, b_copy);
-
-  // Test erase via values.
-  for (int i = 0; i < values.size(); ++i) {
-    mutable_b.erase(key_of_value(values[i]));
-    // Erasing a non-existent key should have no effect.
-    ASSERT_EQ(mutable_b.erase(key_of_value(values[i])), 0);
-  }
-
-  const_b.verify();
-  EXPECT_EQ(const_b.size(), 0);
-
-  // Test erase via iterators.
-  mutable_b = b_copy;
-  for (int i = 0; i < values.size(); ++i) {
-    mutable_b.erase(mutable_b.find(key_of_value(values[i])));
-  }
-
-  const_b.verify();
-  EXPECT_EQ(const_b.size(), 0);
-
-  // Test insert with hint.
-  for (int i = 0; i < values.size(); i++) {
-    mutable_b.insert(mutable_b.upper_bound(key_of_value(values[i])), values[i]);
-  }
-
-  const_b.verify();
-
-  // Test range erase.
-  mutable_b.erase(mutable_b.begin(), mutable_b.end());
-  EXPECT_EQ(mutable_b.size(), 0);
-  const_b.verify();
-
-  // First half.
-  mutable_b = b_copy;
-  typename T::iterator mutable_iter_end = mutable_b.begin();
-  for (int i = 0; i < values.size() / 2; ++i) ++mutable_iter_end;
-  mutable_b.erase(mutable_b.begin(), mutable_iter_end);
-  EXPECT_EQ(mutable_b.size(), values.size() - values.size() / 2);
-  const_b.verify();
-
-  // Second half.
-  mutable_b = b_copy;
-  typename T::iterator mutable_iter_begin = mutable_b.begin();
-  for (int i = 0; i < values.size() / 2; ++i) ++mutable_iter_begin;
-  mutable_b.erase(mutable_iter_begin, mutable_b.end());
-  EXPECT_EQ(mutable_b.size(), values.size() / 2);
-  const_b.verify();
-
-  // Second quarter.
-  mutable_b = b_copy;
-  mutable_iter_begin = mutable_b.begin();
-  for (int i = 0; i < values.size() / 4; ++i) ++mutable_iter_begin;
-  mutable_iter_end = mutable_iter_begin;
-  for (int i = 0; i < values.size() / 4; ++i) ++mutable_iter_end;
-  mutable_b.erase(mutable_iter_begin, mutable_iter_end);
-  EXPECT_EQ(mutable_b.size(), values.size() - values.size() / 4);
-  const_b.verify();
-
-  mutable_b.clear();
-}
-
-template <typename T>
-void ConstTest() {
-  using value_type = typename T::value_type;
-  typename KeyOfValue<typename T::key_type, value_type>::type key_of_value;
-
-  T mutable_b;
-  const T &const_b = mutable_b;
-
-  // Insert a single value into the container and test looking it up.
-  value_type value = Generator<value_type>(2)(2);
-  mutable_b.insert(value);
-  EXPECT_TRUE(mutable_b.contains(key_of_value(value)));
-  EXPECT_NE(mutable_b.find(key_of_value(value)), const_b.end());
-  EXPECT_TRUE(const_b.contains(key_of_value(value)));
-  EXPECT_NE(const_b.find(key_of_value(value)), mutable_b.end());
-  EXPECT_EQ(*const_b.lower_bound(key_of_value(value)), value);
-  EXPECT_EQ(const_b.upper_bound(key_of_value(value)), const_b.end());
-  EXPECT_EQ(*const_b.equal_range(key_of_value(value)).first, value);
-
-  // We can only create a non-const iterator from a non-const container.
-  typename T::iterator mutable_iter(mutable_b.begin());
-  EXPECT_EQ(mutable_iter, const_b.begin());
-  EXPECT_NE(mutable_iter, const_b.end());
-  EXPECT_EQ(const_b.begin(), mutable_iter);
-  EXPECT_NE(const_b.end(), mutable_iter);
-  typename T::reverse_iterator mutable_riter(mutable_b.rbegin());
-  EXPECT_EQ(mutable_riter, const_b.rbegin());
-  EXPECT_NE(mutable_riter, const_b.rend());
-  EXPECT_EQ(const_b.rbegin(), mutable_riter);
-  EXPECT_NE(const_b.rend(), mutable_riter);
-
-  // We can create a const iterator from a non-const iterator.
-  typename T::const_iterator const_iter(mutable_iter);
-  EXPECT_EQ(const_iter, mutable_b.begin());
-  EXPECT_NE(const_iter, mutable_b.end());
-  EXPECT_EQ(mutable_b.begin(), const_iter);
-  EXPECT_NE(mutable_b.end(), const_iter);
-  typename T::const_reverse_iterator const_riter(mutable_riter);
-  EXPECT_EQ(const_riter, mutable_b.rbegin());
-  EXPECT_NE(const_riter, mutable_b.rend());
-  EXPECT_EQ(mutable_b.rbegin(), const_riter);
-  EXPECT_NE(mutable_b.rend(), const_riter);
-
-  // Make sure various methods can be invoked on a const container.
-  const_b.verify();
-  ASSERT_TRUE(!const_b.empty());
-  EXPECT_EQ(const_b.size(), 1);
-  EXPECT_GT(const_b.max_size(), 0);
-  EXPECT_TRUE(const_b.contains(key_of_value(value)));
-  EXPECT_EQ(const_b.count(key_of_value(value)), 1);
-}
-
-template <typename T, typename C>
-void BtreeTest() {
-  ConstTest<T>();
-
-  using V = typename remove_pair_const<typename T::value_type>::type;
-  const std::vector<V> random_values = GenerateValuesWithSeed<V>(
-      absl::GetFlag(FLAGS_test_values), 4 * absl::GetFlag(FLAGS_test_values),
-      GTEST_FLAG_GET(random_seed));
-
-  unique_checker<T, C> container;
-
-  // Test key insertion/deletion in sorted order.
-  std::vector<V> sorted_values(random_values);
-  std::sort(sorted_values.begin(), sorted_values.end());
-  DoTest("sorted:    ", &container, sorted_values);
-
-  // Test key insertion/deletion in reverse sorted order.
-  std::reverse(sorted_values.begin(), sorted_values.end());
-  DoTest("rsorted:   ", &container, sorted_values);
-
-  // Test key insertion/deletion in random order.
-  DoTest("random:    ", &container, random_values);
-}
-
-template <typename T, typename C>
-void BtreeMultiTest() {
-  ConstTest<T>();
-
-  using V = typename remove_pair_const<typename T::value_type>::type;
-  const std::vector<V> random_values = GenerateValuesWithSeed<V>(
-      absl::GetFlag(FLAGS_test_values), 4 * absl::GetFlag(FLAGS_test_values),
-      GTEST_FLAG_GET(random_seed));
-
-  multi_checker<T, C> container;
-
-  // Test keys in sorted order.
-  std::vector<V> sorted_values(random_values);
-  std::sort(sorted_values.begin(), sorted_values.end());
-  DoTest("sorted:    ", &container, sorted_values);
-
-  // Test keys in reverse sorted order.
-  std::reverse(sorted_values.begin(), sorted_values.end());
-  DoTest("rsorted:   ", &container, sorted_values);
-
-  // Test keys in random order.
-  DoTest("random:    ", &container, random_values);
-
-  // Test keys in random order w/ duplicates.
-  std::vector<V> duplicate_values(random_values);
-  duplicate_values.insert(duplicate_values.end(), random_values.begin(),
-                          random_values.end());
-  DoTest("duplicates:", &container, duplicate_values);
-
-  // Test all identical keys.
-  std::vector<V> identical_values(100);
-  std::fill(identical_values.begin(), identical_values.end(),
-            Generator<V>(2)(2));
-  DoTest("identical: ", &container, identical_values);
-}
-
-template <typename T>
-void BtreeMapTest() {
-  using value_type = typename T::value_type;
-  using mapped_type = typename T::mapped_type;
-
-  mapped_type m = Generator<mapped_type>(0)(0);
-  (void)m;
-
-  T b;
-
-  // Verify we can insert using operator[].
-  for (int i = 0; i < 1000; i++) {
-    value_type v = Generator<value_type>(1000)(i);
-    b[v.first] = v.second;
-  }
-  EXPECT_EQ(b.size(), 1000);
-
-  // Test whether we can use the "->" operator on iterators and
-  // reverse_iterators. This stresses the btree_map_params::pair_pointer
-  // mechanism.
-  EXPECT_EQ(b.begin()->first, Generator<value_type>(1000)(0).first);
-  EXPECT_EQ(b.begin()->second, Generator<value_type>(1000)(0).second);
-  EXPECT_EQ(b.rbegin()->first, Generator<value_type>(1000)(999).first);
-  EXPECT_EQ(b.rbegin()->second, Generator<value_type>(1000)(999).second);
-}
-
-template <typename T>
-void BtreeMultiMapTest() {
-  using mapped_type = typename T::mapped_type;
-  mapped_type m = Generator<mapped_type>(0)(0);
-  (void)m;
-}
-
-template <typename K, int N = 256>
-void SetTest() {
-  EXPECT_EQ(
-      sizeof(absl::btree_set<K>),
-      2 * sizeof(void *) + sizeof(typename absl::btree_set<K>::size_type));
-  using BtreeSet = absl::btree_set<K>;
-  BtreeTest<BtreeSet, std::set<K>>();
-}
-
-template <typename K, int N = 256>
-void MapTest() {
-  EXPECT_EQ(
-      sizeof(absl::btree_map<K, K>),
-      2 * sizeof(void *) + sizeof(typename absl::btree_map<K, K>::size_type));
-  using BtreeMap = absl::btree_map<K, K>;
-  BtreeTest<BtreeMap, std::map<K, K>>();
-  BtreeMapTest<BtreeMap>();
-}
-
-TEST(Btree, set_int32) { SetTest<int32_t>(); }
-TEST(Btree, set_string) { SetTest<std::string>(); }
-TEST(Btree, set_cord) { SetTest<absl::Cord>(); }
-TEST(Btree, map_int32) { MapTest<int32_t>(); }
-TEST(Btree, map_string) { MapTest<std::string>(); }
-TEST(Btree, map_cord) { MapTest<absl::Cord>(); }
-
-template <typename K, int N = 256>
-void MultiSetTest() {
-  EXPECT_EQ(
-      sizeof(absl::btree_multiset<K>),
-      2 * sizeof(void *) + sizeof(typename absl::btree_multiset<K>::size_type));
-  using BtreeMSet = absl::btree_multiset<K>;
-  BtreeMultiTest<BtreeMSet, std::multiset<K>>();
-}
-
-template <typename K, int N = 256>
-void MultiMapTest() {
-  EXPECT_EQ(sizeof(absl::btree_multimap<K, K>),
-            2 * sizeof(void *) +
-                sizeof(typename absl::btree_multimap<K, K>::size_type));
-  using BtreeMMap = absl::btree_multimap<K, K>;
-  BtreeMultiTest<BtreeMMap, std::multimap<K, K>>();
-  BtreeMultiMapTest<BtreeMMap>();
-}
-
-TEST(Btree, multiset_int32) { MultiSetTest<int32_t>(); }
-TEST(Btree, multiset_string) { MultiSetTest<std::string>(); }
-TEST(Btree, multiset_cord) { MultiSetTest<absl::Cord>(); }
-TEST(Btree, multimap_int32) { MultiMapTest<int32_t>(); }
-TEST(Btree, multimap_string) { MultiMapTest<std::string>(); }
-TEST(Btree, multimap_cord) { MultiMapTest<absl::Cord>(); }
 
 struct CompareIntToString {
-  bool operator()(const std::string &a, const std::string &b) const {
+  bool operator()(const std::string& a, const std::string& b) const {
     return a < b;
   }
-  bool operator()(const std::string &a, int b) const {
+  bool operator()(const std::string& a, int b) const {
     return a < absl::StrCat(b);
   }
-  bool operator()(int a, const std::string &b) const {
+  bool operator()(int a, const std::string& b) const {
     return absl::StrCat(a) < b;
   }
   using is_transparent = void;
@@ -757,7 +90,7 @@ struct CompareIntToString {
 
 struct NonTransparentCompare {
   template <typename T, typename U>
-  bool operator()(const T &t, const U &u) const {
+  bool operator()(const T& t, const U& u) const {
     // Treating all comparators as transparent can cause inefficiencies (see
     // N3657 C++ proposal). Test that for comparators without 'is_transparent'
     // alias (like this one), we do not attempt heterogeneous lookup.
@@ -819,7 +152,7 @@ void TestHeterogeneous(T table) {
   EXPECT_FALSE(CanEraseWithEmptyBrace<T>::value);
 
   // Also run it with const T&.
-  if (std::is_class<T>()) TestHeterogeneous<const T &>(table);
+  if (std::is_class<T>()) TestHeterogeneous<const T&>(table);
 }
 
 TEST(Btree, HeterogeneousLookup) {
@@ -837,7 +170,7 @@ TEST(Btree, HeterogeneousLookup) {
   EXPECT_EQ(1, map.at(1));
   EXPECT_EQ(3, map.at({"3"}));
   EXPECT_EQ(-1, map.at({}));
-  const auto &cmap = map;
+  const auto& cmap = map;
   EXPECT_EQ(1, cmap.at(1));
   EXPECT_EQ(3, cmap.at({"3"}));
   EXPECT_EQ(-1, cmap.at({}));
@@ -891,11 +224,11 @@ class StringLike {
  public:
   StringLike() = default;
 
-  StringLike(const char *s) : s_(s) {  // NOLINT
+  StringLike(const char* s) : s_(s) {  // NOLINT
     ++constructor_calls_;
   }
 
-  bool operator<(const StringLike &a) const { return s_ < a.s_; }
+  bool operator<(const StringLike& a) const { return s_ < a.s_; }
 
   static void clear_constructor_call_count() { constructor_calls_ = 0; }
 
@@ -948,9 +281,9 @@ TEST(Btree, HeterogeneousLookupDoesntDegradePerformance) {
 struct SubstringLess {
   SubstringLess() = delete;
   explicit SubstringLess(int length) : n(length) {}
-  bool operator()(const std::string &a, const std::string &b) const {
-    return absl::string_view(a).substr(0, n) <
-           absl::string_view(b).substr(0, n);
+  bool operator()(const std::string& a, const std::string& b) const {
+    return absl::string_view(a).substr(0, static_cast<size_t>(n)) <
+           absl::string_view(b).substr(0, static_cast<size_t>(n));
   }
   int n;
 };
@@ -1019,7 +352,7 @@ TEST(Btree, Comparison) {
 
   absl::btree_map<std::string, int64_t> my_map;
   for (int i = 0; i < kSetSize; ++i) {
-    my_map[std::string(i, 'a')] = i;
+    my_map[std::string(static_cast<size_t>(i), 'a')] = i;
   }
   absl::btree_map<std::string, int64_t> my_map_copy(my_map);
   EXPECT_TRUE(my_map_copy == my_map);
@@ -1098,6 +431,11 @@ class BtreeNodePeer {
         typename btree_node<typename Btree::params_type>::field_type,
         typename btree_node<typename Btree::params_type>::slot_type>;
   }
+  template <typename Btree>
+  constexpr static bool DestroyIsTrivial() {
+    return Btree::params_type::template destroy_is_trivial<
+        typename Btree::allocator_type>();
+  }
 };
 
 namespace {
@@ -1167,9 +505,12 @@ TEST_F(BtreeMapTest, LinearChoiceTree) {
 }
 
 TEST(Btree, BtreeMapCanHoldMoveOnlyTypes) {
+  EXPECT_TRUE(BtreeNodePeer::DestroyIsTrivial<absl::btree_set<int>>());
+  EXPECT_FALSE(BtreeNodePeer::DestroyIsTrivial<absl::btree_set<std::string>>());
+  EXPECT_TRUE((BtreeNodePeer::DestroyIsTrivial<absl::btree_map<int, int>>()));
   absl::btree_map<std::string, std::unique_ptr<std::string>> m;
 
-  std::unique_ptr<std::string> &v = m["A"];
+  std::unique_ptr<std::string>& v = m["A"];
   EXPECT_TRUE(v == nullptr);
   v = std::make_unique<std::string>("X");
 
@@ -1310,7 +651,7 @@ TEST(Btree, RValueInsert) {
 template <typename Cmp>
 struct CheckedCompareOptedOutCmp : Cmp, BtreeTestOnlyCheckedCompareOptOutBase {
   using Cmp::Cmp;
-  CheckedCompareOptedOutCmp() {}
+  CheckedCompareOptedOutCmp() = default;
   CheckedCompareOptedOutCmp(Cmp cmp) : Cmp(std::move(cmp)) {}  // NOLINT
 };
 
@@ -1332,8 +673,8 @@ class SizedBtreeSet
 template <typename Set>
 void ExpectOperationCounts(const int expected_moves,
                            const int expected_comparisons,
-                           const std::vector<int> &values,
-                           InstanceTracker *tracker, Set *set) {
+                           const std::vector<int>& values,
+                           InstanceTracker* tracker, Set* set) {
   for (const int v : values) set->insert(MovableOnlyInstance(v));
   set->clear();
   EXPECT_EQ(tracker->moves(), expected_moves);
@@ -1371,7 +712,7 @@ TEST(Btree, MovesComparisonsCopiesSwapsTracking) {
   EXPECT_EQ(BtreeNodePeer::GetNumSlotsPerNode<decltype(set4)>(), 4);
   EXPECT_EQ(BtreeNodePeer::GetNumSlotsPerNode<decltype(set61)>(), 61);
   EXPECT_EQ(BtreeNodePeer::GetNumSlotsPerNode<decltype(set100)>(), 100);
-  if (sizeof(void *) == 8) {
+  if (sizeof(void*) == 8) {
     EXPECT_EQ(BtreeNodePeer::GetNumSlotsPerNode<absl::btree_set<int32_t>>(),
               // When we have generations, there is one fewer slot.
               BtreeGenerationsEnabled() ? 60 : 61);
@@ -1396,8 +737,8 @@ TEST(Btree, MovesComparisonsCopiesSwapsTracking) {
 }
 
 struct MovableOnlyInstanceThreeWayCompare {
-  absl::weak_ordering operator()(const MovableOnlyInstance &a,
-                                 const MovableOnlyInstance &b) const {
+  absl::weak_ordering operator()(const MovableOnlyInstance& a,
+                                 const MovableOnlyInstance& b) const {
     return a.compare(b);
   }
 };
@@ -1429,7 +770,7 @@ TEST(Btree, MovesComparisonsCopiesSwapsTrackingThreeWayCompare) {
   EXPECT_EQ(BtreeNodePeer::GetNumSlotsPerNode<decltype(set4)>(), 4);
   EXPECT_EQ(BtreeNodePeer::GetNumSlotsPerNode<decltype(set61)>(), 61);
   EXPECT_EQ(BtreeNodePeer::GetNumSlotsPerNode<decltype(set100)>(), 100);
-  if (sizeof(void *) == 8) {
+  if (sizeof(void*) == 8) {
     EXPECT_EQ(BtreeNodePeer::GetNumSlotsPerNode<absl::btree_set<int32_t>>(),
               // When we have generations, there is one fewer slot.
               BtreeGenerationsEnabled() ? 60 : 61);
@@ -1457,7 +798,7 @@ struct NoDefaultCtor {
   int num;
   explicit NoDefaultCtor(int i) : num(i) {}
 
-  friend bool operator<(const NoDefaultCtor &a, const NoDefaultCtor &b) {
+  friend bool operator<(const NoDefaultCtor& a, const NoDefaultCtor& b) {
     return a.num < b.num;
   }
 };
@@ -1518,7 +859,7 @@ TEST(Btree, MapAt) {
   EXPECT_EQ(map.at(1), 2);
   EXPECT_EQ(map.at(2), 4);
   map.at(2) = 8;
-  const absl::btree_map<int, int> &const_map = map;
+  const absl::btree_map<int, int>& const_map = map;
   EXPECT_EQ(const_map.at(1), 2);
   EXPECT_EQ(const_map.at(2), 8);
 #ifdef ABSL_HAVE_EXCEPTIONS
@@ -1846,9 +1187,9 @@ void TestExtractWithTrackingForSet() {
     // Add enough elements to make sure we test internal nodes too.
     const size_t kSize = 1000;
     while (s.size() < kSize) {
-      s.insert(MovableOnlyInstance(s.size()));
+      s.insert(MovableOnlyInstance(static_cast<int>(s.size())));
     }
-    for (int i = 0; i < kSize; ++i) {
+    for (int i = 0; i < static_cast<int>(kSize); ++i) {
       // Extract with key
       auto nh = s.extract(MovableOnlyInstance(i));
       EXPECT_EQ(s.size(), kSize - 1);
@@ -1878,10 +1219,10 @@ void TestExtractWithTrackingForMap() {
     // Add enough elements to make sure we test internal nodes too.
     const size_t kSize = 1000;
     while (m.size() < kSize) {
-      m.insert(
-          {CopyableMovableInstance(m.size()), MovableOnlyInstance(m.size())});
+      m.insert({CopyableMovableInstance(static_cast<int>(m.size())),
+                MovableOnlyInstance(static_cast<int>(m.size()))});
     }
-    for (int i = 0; i < kSize; ++i) {
+    for (int i = 0; i < static_cast<int>(kSize); ++i) {
       // Extract with key
       auto nh = m.extract(CopyableMovableInstance(i));
       EXPECT_EQ(m.size(), kSize - 1);
@@ -2052,13 +1393,13 @@ TEST(Btree, ExtractDoesntCauseExtraMoves) {
 #endif
 
   using Set = absl::btree_set<MovableOnlyInstance>;
-  std::array<std::function<void(Set &)>, 3> extracters = {
-      [](Set &s) { auto node = s.extract(s.begin()); },
-      [](Set &s) { auto ret = s.extract_and_get_next(s.begin()); },
-      [](Set &s) { auto node = s.extract(MovableOnlyInstance(0)); }};
+  std::array<std::function<void(Set&)>, 3> extracters = {
+      [](Set& s) { auto node = s.extract(s.begin()); },
+      [](Set& s) { auto ret = s.extract_and_get_next(s.begin()); },
+      [](Set& s) { auto node = s.extract(MovableOnlyInstance(0)); }};
 
   InstanceTracker tracker;
-  for (int i = 0; i < 3; ++i) {
+  for (size_t i = 0; i < 3; ++i) {
     Set s;
     s.insert(MovableOnlyInstance(0));
     tracker.ResetCopiesMovesSwaps();
@@ -2240,19 +1581,19 @@ TEST(Btree, MergeIntoSetMovableOnly) {
 
 struct KeyCompareToWeakOrdering {
   template <typename T>
-  absl::weak_ordering operator()(const T &a, const T &b) const {
-    return a < b ? absl::weak_ordering::less
-                 : a == b ? absl::weak_ordering::equivalent
-                          : absl::weak_ordering::greater;
+  absl::weak_ordering operator()(const T& a, const T& b) const {
+    return a < b    ? absl::weak_ordering::less
+           : a == b ? absl::weak_ordering::equivalent
+                    : absl::weak_ordering::greater;
   }
 };
 
 struct KeyCompareToStrongOrdering {
   template <typename T>
-  absl::strong_ordering operator()(const T &a, const T &b) const {
-    return a < b ? absl::strong_ordering::less
-                 : a == b ? absl::strong_ordering::equal
-                          : absl::strong_ordering::greater;
+  absl::strong_ordering operator()(const T& a, const T& b) const {
+    return a < b    ? absl::strong_ordering::less
+           : a == b ? absl::strong_ordering::equal
+                    : absl::strong_ordering::greater;
   }
 };
 
@@ -2393,9 +1734,7 @@ TEST(Btree, TryEmplaceWithHintAndMultipleValueArgsWorks) {
 template <typename Alloc>
 using BtreeSetAlloc = absl::btree_set<int, std::less<int>, Alloc>;
 
-TEST(Btree, AllocatorPropagation) {
-  TestAllocPropagation<BtreeSetAlloc>();
-}
+TEST(Btree, AllocatorPropagation) { TestAllocPropagation<BtreeSetAlloc>(); }
 
 TEST(Btree, MinimumAlignmentAllocator) {
   absl::btree_set<int8_t, std::less<int8_t>, MinimumAlignmentAlloc<int8_t>> set;
@@ -2557,10 +1896,10 @@ struct ConstructorCounted {
 int ConstructorCounted::constructor_calls = 0;
 
 struct ConstructorCountedCompare {
-  bool operator()(int a, const ConstructorCounted &b) const { return a < b.i; }
-  bool operator()(const ConstructorCounted &a, int b) const { return a.i < b; }
-  bool operator()(const ConstructorCounted &a,
-                  const ConstructorCounted &b) const {
+  bool operator()(int a, const ConstructorCounted& b) const { return a < b.i; }
+  bool operator()(const ConstructorCounted& a, int b) const { return a.i < b; }
+  bool operator()(const ConstructorCounted& a,
+                  const ConstructorCounted& b) const {
     return a.i < b.i;
   }
   using is_transparent = void;
@@ -2585,10 +1924,10 @@ TEST(Btree,
      SetRangeConstructorAndInsertSupportExplicitConversionNonComparable) {
   const int i[] = {0, 1};
 
-  absl::btree_set<std::vector<void *>> s1{std::begin(i), std::end(i)};
+  absl::btree_set<std::vector<void*>> s1{std::begin(i), std::end(i)};
   EXPECT_THAT(s1, ElementsAre(IsEmpty(), ElementsAre(IsNull())));
 
-  absl::btree_set<std::vector<void *>> s2;
+  absl::btree_set<std::vector<void*>> s2;
   s2.insert(std::begin(i), std::end(i));
   EXPECT_THAT(s2, ElementsAre(IsEmpty(), ElementsAre(IsNull())));
 }
@@ -2630,11 +1969,11 @@ TEST(Btree,
      MapRangeConstructorAndInsertSupportExplicitConversionNonComparable) {
   const std::pair<int, int> i[] = {{0, 1}, {1, 2}};
 
-  absl::btree_map<std::vector<void *>, int> m1{std::begin(i), std::end(i)};
+  absl::btree_map<std::vector<void*>, int> m1{std::begin(i), std::end(i)};
   EXPECT_THAT(m1,
               ElementsAre(Pair(IsEmpty(), 1), Pair(ElementsAre(IsNull()), 2)));
 
-  absl::btree_map<std::vector<void *>, int> m2;
+  absl::btree_map<std::vector<void*>, int> m2;
   m2.insert(std::begin(i), std::end(i));
   EXPECT_THAT(m2,
               ElementsAre(Pair(IsEmpty(), 1), Pair(ElementsAre(IsNull()), 2)));
@@ -2673,6 +2012,34 @@ TEST(Btree, HeterogeneousInsertOrAssign) {
   EXPECT_EQ(m[s], 2);
 }
 #endif
+
+// Verifies basic insertion, iteration, copying, and erasure for B-trees whose
+// node capacity exceeds 255 slots and uses a 16-bit node field type.
+TEST(Btree, Uint16FieldTypeSanity) {
+  using Set = SizedBtreeSet<int, 300>;
+  EXPECT_EQ(BtreeNodePeer::GetMaxFieldType<Set>(), 65535);
+  EXPECT_GE(BtreeNodePeer::GetNumSlotsPerNode<Set>(), 256);
+
+  Set s;
+  for (int i = 0; i < 2000; ++i) {
+    s.insert((i * 3) % 2000);
+  }
+  ASSERT_EQ(s.size(), 2000);
+  EXPECT_EQ(s.end() - s.begin(), 2000);
+
+  auto it = s.begin();
+  it += 1234;
+  EXPECT_EQ(*it, 1234);
+  it -= 734;
+  EXPECT_EQ(*it, 500);
+
+  Set copy = s;
+  EXPECT_EQ(copy, s);
+  s.erase(s.find(100), s.find(1500));
+  EXPECT_EQ(s.size(), 600);
+  s.clear();
+  EXPECT_TRUE(s.empty());
+}
 
 TEST(Btree, NodeHandleMutableKeyAccess) {
   {
@@ -2787,8 +2154,7 @@ TYPED_TEST(BtreeMultiKeyTest, Extract) {
 }
 
 TYPED_TEST(BtreeMultiKeyTest, Erase) {
-  absl::btree_set<MultiKey, TypeParam> set = {
-      {1, 1}, {2, 1}, {2, 2}, {3, 1}};
+  absl::btree_set<MultiKey, TypeParam> set = {{1, 1}, {2, 1}, {2, 2}, {3, 1}};
   EXPECT_EQ(set.erase(2), 2);
   EXPECT_THAT(set, ElementsAre(MultiKey{1, 1}, MultiKey{3, 1}));
 }
@@ -2907,13 +2273,13 @@ TEST(Btree, AllocMoveConstructor_DifferentAlloc) {
 bool IntCmp(const int a, const int b) { return a < b; }
 
 TEST(Btree, SupportsFunctionPtrComparator) {
-  absl::btree_set<int, decltype(IntCmp) *> set(IntCmp);
+  absl::btree_set<int, decltype(IntCmp)*> set(IntCmp);
   set.insert({1, 2, 3});
   EXPECT_THAT(set, ElementsAre(1, 2, 3));
   EXPECT_TRUE(set.key_comp()(1, 2));
   EXPECT_TRUE(set.value_comp()(1, 2));
 
-  absl::btree_map<int, int, decltype(IntCmp) *> map(&IntCmp);
+  absl::btree_map<int, int, decltype(IntCmp)*> map(&IntCmp);
   map[1] = 1;
   EXPECT_THAT(map, ElementsAre(Pair(1, 1)));
   EXPECT_TRUE(map.key_comp()(1, 2));
@@ -2928,7 +2294,7 @@ struct TransparentPassThroughComp {
   // support, and the failure will happen inside the function implementation so
   // it can't be avoided by using SFINAE on this comparator.
   template <typename T, typename U>
-  bool operator()(const T &lhs, const U &rhs) const {
+  bool operator()(const T& lhs, const U& rhs) const {
     return Compare()(lhs, rhs);
   }
 };
@@ -3050,17 +2416,17 @@ TEST(Btree, MutatedKeysCaught) {
   if (!IsAssertEnabled()) GTEST_SKIP() << "Assertions not enabled.";
 
   struct IntPtrCmp {
-    bool operator()(int *lhs, int *rhs) const { return *lhs < *rhs; }
+    bool operator()(int* lhs, int* rhs) const { return *lhs < *rhs; }
   };
   {
-    absl::btree_set<int *, IntPtrCmp> set;
+    absl::btree_set<int*, IntPtrCmp> set;
     int arr[] = {0, 1, 2};
     set.insert({&arr[0], &arr[1], &arr[2]});
     arr[0] = 100;
     EXPECT_DEATH(set.insert(&arr[0]), "is_ordered_correctly");
   }
   {
-    absl::btree_multiset<int *, IntPtrCmp> set;
+    absl::btree_multiset<int*, IntPtrCmp> set;
     int arr[] = {0, 1, 2};
     set.insert({&arr[0], &arr[0], &arr[1], &arr[1], &arr[2], &arr[2]});
     arr[0] = 100;
@@ -3076,7 +2442,7 @@ TEST(Btree, InvalidIteratorUse) {
 
   // Invalid memory use can trigger use-after-free in ASan, HWASAN or
   // invalidated iterator assertions.
-  constexpr const char *kInvalidMemoryDeathMessage =
+  constexpr const char* kInvalidMemoryDeathMessage =
       "use-after-free|invalidated iterator";
 
   {
@@ -3116,13 +2482,10 @@ class OnlyConstructibleByAllocator {
   explicit OnlyConstructibleByAllocator(int i) : i_(i) {}
 
  public:
-  OnlyConstructibleByAllocator(const OnlyConstructibleByAllocator &other)
-      : i_(other.i_) {}
-  OnlyConstructibleByAllocator &operator=(
-      const OnlyConstructibleByAllocator &other) {
-    i_ = other.i_;
-    return *this;
-  }
+  OnlyConstructibleByAllocator(const OnlyConstructibleByAllocator& other) =
+      default;
+  OnlyConstructibleByAllocator& operator=(
+      const OnlyConstructibleByAllocator& other) = default;
   int Get() const { return i_; }
   bool operator==(int i) const { return i_ == i; }
 
@@ -3138,13 +2501,13 @@ class OnlyConstructibleAllocator : public std::allocator<T> {
  public:
   OnlyConstructibleAllocator() = default;
   template <class U>
-  explicit OnlyConstructibleAllocator(const OnlyConstructibleAllocator<U> &) {}
+  explicit OnlyConstructibleAllocator(const OnlyConstructibleAllocator<U>&) {}
 
-  void construct(OnlyConstructibleByAllocator *p, int i) {
+  void construct(OnlyConstructibleByAllocator* p, int i) {
     new (p) OnlyConstructibleByAllocator(i);
   }
   template <typename Pair>
-  void construct(Pair *p, const int i) {
+  void construct(Pair* p, const int i) {
     OnlyConstructibleByAllocator only(i);
     new (p) Pair(std::move(only), i);
   }
@@ -3219,8 +2582,8 @@ TEST(Btree, OnlyConstructibleByAllocatorType) {
 class NotAssignable {
  public:
   explicit NotAssignable(int i) : i_(i) {}
-  NotAssignable(const NotAssignable &other) : i_(other.i_) {}
-  NotAssignable &operator=(NotAssignable &&other) = delete;
+  NotAssignable(const NotAssignable& other) = default;
+  NotAssignable& operator=(NotAssignable&& other) = delete;
   int Get() const { return i_; }
   bool operator==(int i) const { return i_ == i; }
   friend bool operator<(NotAssignable a, NotAssignable b) {
@@ -3296,12 +2659,12 @@ class ArenaLikeAllocator : public std::allocator<T> {
 
   ~ArenaLikeAllocator() {
     if (arena_->recycled != nullptr) {
-      delete [] static_cast<T*>(arena_->recycled);
+      delete[] static_cast<T*>(arena_->recycled);
       arena_->recycled = nullptr;
     }
   }
 
-  template<typename U>
+  template <typename U>
   explicit ArenaLikeAllocator(const ArenaLikeAllocator<U>& other) noexcept
       : arena_(other.arena_) {}
 
@@ -3326,7 +2689,7 @@ class ArenaLikeAllocator : public std::allocator<T> {
       arena_->recycled = p;
       arena_->recycled_size = size;
     } else {
-      delete [] p;
+      delete[] p;
     }
   }
 
@@ -3360,7 +2723,8 @@ TEST(Btree, IteratorDifference) {
   for (int i = 0; i < 1000; ++i) {
     size_t begin = absl::Uniform(bitgen, 0u, set.size());
     size_t end = absl::Uniform(bitgen, begin, set.size());
-    ASSERT_EQ(end - begin, set.find(end) - set.find(begin))
+    ASSERT_EQ(end - begin, set.find(static_cast<int>(end)) -
+                               set.find(static_cast<int>(begin)))
         << begin << " " << end;
   }
 }
@@ -3475,7 +2839,7 @@ TEST(Btree, InvalidIteratorComparison) {
   EXPECT_DEATH(void(set1.begin() == iter1), "");
   EXPECT_DEATH(void(iter1 == set1.begin()), "");
 
-  constexpr const char *kDifferentContainerDeathMessage =
+  constexpr const char* kDifferentContainerDeathMessage =
       "Comparing iterators from different containers";
   iter1 = set1.begin();
   iter2 = set2.begin();
@@ -3489,7 +2853,7 @@ TEST(Btree, InvalidPointerUse) {
 
   absl::btree_set<int> set;
   set.insert(0);
-  const int *ptr = &*set.begin();
+  const int* ptr = &*set.begin();
   set.insert(1);
   EXPECT_DEATH(std::cout << *ptr, "use-after-free");
   size_t slots_per_node = BtreeNodePeer::GetNumSlotsPerNode<decltype(set)>();
@@ -3499,21 +2863,25 @@ TEST(Btree, InvalidPointerUse) {
   EXPECT_DEATH(std::cout << *ptr, "use-after-free");
 }
 
-template<typename Set>
+template <typename Set>
 void TestBasicFunctionality(Set set) {
   using value_type = typename Set::value_type;
-  for (int i = 0; i < 100; ++i) { set.insert(value_type(i)); }
-  for (int i = 50; i < 100; ++i) { set.erase(value_type(i)); }
+  for (int i = 0; i < 100; ++i) {
+    set.insert(value_type(i));
+  }
+  for (int i = 50; i < 100; ++i) {
+    set.erase(value_type(i));
+  }
   auto it = set.begin();
   for (int i = 0; i < 50; ++i, ++it) {
     ASSERT_EQ(set.find(value_type(i)), it) << i;
   }
 }
 
-template<size_t align>
+template <size_t align>
 struct alignas(align) OveralignedKey {
   explicit OveralignedKey(int i) : key(i) {}
-  bool operator<(const OveralignedKey &other) const { return key < other.key; }
+  bool operator<(const OveralignedKey& other) const { return key < other.key; }
   int key = 0;
 };
 
@@ -3530,7 +2898,7 @@ TEST(Btree, FieldTypeEqualsSlotType) {
   // This breaks if we try to do layout_type::Pointer<slot_type> because
   // slot_type is the same as field_type.
   using set_type = absl::btree_set<uint8_t>;
-  static_assert(BtreeNodePeer::FieldTypeEqualsSlotType<set_type>(), "");
+  static_assert(BtreeNodePeer::FieldTypeEqualsSlotType<set_type>());
   TestBasicFunctionality(set_type());
 }
 
@@ -3565,8 +2933,8 @@ TEST(BtreeTest, SetParamsStripsDefaults) {
                               set_p_impl<K, XA, DB, XC>>));
   EXPECT_TRUE((std::is_same_v<set_params<K, XA, DB, DC{}, XD{}>,
                               set_p_impl<K, XA, DB, DC, XD>>));
-  EXPECT_TRUE((std::is_same_v<set_params<K, XA, DB, DC{}, DD{}>,
-                              set_p_impl<K, XA>>));
+  EXPECT_TRUE(
+      (std::is_same_v<set_params<K, XA, DB, DC{}, DD{}>, set_p_impl<K, XA>>));
   EXPECT_TRUE((std::is_same_v<set_params<K, DA, XB, XC{}, XD{}>,
                               set_p_impl<K, DA, XB, XC, XD>>));
   EXPECT_TRUE((std::is_same_v<set_params<K, DA, XB, XC{}, DD{}>,
@@ -3581,8 +2949,8 @@ TEST(BtreeTest, SetParamsStripsDefaults) {
                               set_p_impl<K, DA, DB, XC>>));
   EXPECT_TRUE((std::is_same_v<set_params<K, DA, DB, DC{}, XD{}>,
                               set_p_impl<K, DA, DB, DC, XD>>));
-  EXPECT_TRUE((std::is_same_v<set_params<K, DA, DB, DC{}, DD{}>,
-                              set_p_impl<K>>));
+  EXPECT_TRUE(
+      (std::is_same_v<set_params<K, DA, DB, DC{}, DD{}>, set_p_impl<K>>));
 }
 
 // Alias whose only purpose is to have the same length as map_params for better
@@ -3633,8 +3001,8 @@ TEST(BtreeTest, MapParamsStripsDefaults) {
                               map_p_impl<K, V, DA, DB, XC>>));
   EXPECT_TRUE((std::is_same_v<map_params<K, V, DA, DB, DC{}, XD{}>,
                               map_p_impl<K, V, DA, DB, DC, XD>>));
-  EXPECT_TRUE((std::is_same_v<map_params<K, V, DA, DB, DC{}, DD{}>,
-                              map_p_impl<K, V>>));
+  EXPECT_TRUE(
+      (std::is_same_v<map_params<K, V, DA, DB, DC{}, DD{}>, map_p_impl<K, V>>));
 }
 
 }  // namespace

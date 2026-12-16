@@ -36,7 +36,6 @@
 #include "gtest/gtest.h"
 #include "absl/base/casts.h"
 #include "absl/base/config.h"
-#include "absl/base/internal/hardening.h"
 #include "absl/base/macros.h"
 #include "absl/memory/memory.h"
 #include "absl/meta/type_traits.h"
@@ -372,6 +371,12 @@ TEST_F(NonMutatingTest, LowerBound) {
   EXPECT_EQ(3, *i);
 }
 
+TEST_F(NonMutatingTest, LowerBoundTemporarySpan) {
+  int* i = absl::c_lower_bound(absl::MakeSpan(vector_), 3);
+  EXPECT_EQ(2, std::distance(vector_.data(), i));
+  EXPECT_EQ(3, *i);
+}
+
 TEST_F(NonMutatingTest, LowerBoundWithPredicate) {
   std::vector<int> v(vector_);
   std::sort(v.begin(), v.end(), std::greater<int>());
@@ -380,10 +385,24 @@ TEST_F(NonMutatingTest, LowerBoundWithPredicate) {
   EXPECT_EQ(3, *i);
 }
 
+TEST_F(NonMutatingTest, LowerBoundTemporarySpanWithPredicate) {
+  std::vector<int> v(vector_);
+  std::sort(v.begin(), v.end(), std::greater<int>());
+  int* i = absl::c_lower_bound(absl::MakeSpan(v), 3, std::greater<int>());
+  EXPECT_TRUE(i == v.data());
+  EXPECT_EQ(3, *i);
+}
+
 TEST_F(NonMutatingTest, UpperBound) {
   std::list<int>::iterator i = absl::c_upper_bound(sequence_, 1);
   ASSERT_TRUE(i != sequence_.end());
   EXPECT_EQ(1, std::distance(sequence_.begin(), i));
+  EXPECT_EQ(2, *i);
+}
+
+TEST_F(NonMutatingTest, UpperBoundTemporarySpan) {
+  int* i = absl::c_upper_bound(absl::MakeSpan(vector_), 1);
+  EXPECT_EQ(1, std::distance(vector_.data(), i));
   EXPECT_EQ(2, *i);
 }
 
@@ -395,11 +414,25 @@ TEST_F(NonMutatingTest, UpperBoundWithPredicate) {
   EXPECT_TRUE(i == v.end());
 }
 
+TEST_F(NonMutatingTest, UpperBoundTemporarySpanWithPredicate) {
+  std::vector<int> v(vector_);
+  std::sort(v.begin(), v.end(), std::greater<int>());
+  int* i = absl::c_upper_bound(absl::MakeSpan(v), 1, std::greater<int>());
+  EXPECT_EQ(3, i - v.data());
+  EXPECT_TRUE(i == std::next(v.data(), v.size()));
+}
+
 TEST_F(NonMutatingTest, EqualRange) {
   std::pair<std::list<int>::iterator, std::list<int>::iterator> p =
       absl::c_equal_range(sequence_, 2);
   EXPECT_EQ(1, std::distance(sequence_.begin(), p.first));
   EXPECT_EQ(2, std::distance(sequence_.begin(), p.second));
+}
+
+TEST_F(NonMutatingTest, EqualRangeTemporarySpan) {
+  std::pair<int*, int*> p = absl::c_equal_range(absl::MakeSpan(vector_), 2);
+  EXPECT_EQ(1, std::distance(vector_.data(), p.first));
+  EXPECT_EQ(2, std::distance(vector_.data(), p.second));
 }
 
 TEST_F(NonMutatingTest, EqualRangeArray) {
@@ -415,6 +448,15 @@ TEST_F(NonMutatingTest, EqualRangeWithPredicate) {
       absl::c_equal_range(v, 2, std::greater<int>());
   EXPECT_EQ(1, std::distance(v.begin(), p.first));
   EXPECT_EQ(2, std::distance(v.begin(), p.second));
+}
+
+TEST_F(NonMutatingTest, EqualRangeTemporarySpanWithPredicate) {
+  std::vector<int> v(vector_);
+  std::sort(v.begin(), v.end(), std::greater<int>());
+  std::pair<int*, int*> p =
+      absl::c_equal_range(absl::MakeSpan(v), 2, std::greater<int>());
+  EXPECT_EQ(1, std::distance(v.data(), p.first));
+  EXPECT_EQ(2, std::distance(v.data(), p.second));
 }
 
 TEST_F(NonMutatingTest, BinarySearch) {
@@ -436,10 +478,22 @@ TEST_F(NonMutatingTest, MinElement) {
   EXPECT_EQ(*i, 1);
 }
 
+TEST_F(NonMutatingTest, MinElementTemporarySpan) {
+  int* i = absl::c_min_element(absl::MakeSpan(vector_));
+  ASSERT_TRUE(i != std::next(vector_.data(), vector_.size()));
+  EXPECT_EQ(*i, 1);
+}
+
 TEST_F(NonMutatingTest, MinElementWithPredicate) {
   std::list<int>::iterator i =
       absl::c_min_element(sequence_, std::greater<int>());
   ASSERT_TRUE(i != sequence_.end());
+  EXPECT_EQ(*i, 3);
+}
+
+TEST_F(NonMutatingTest, MinElementTemporarySpanWithPredicate) {
+  int* i = absl::c_min_element(absl::MakeSpan(vector_), std::greater<int>());
+  ASSERT_TRUE(i != std::next(vector_.data(), vector_.size()));
   EXPECT_EQ(*i, 3);
 }
 
@@ -449,10 +503,22 @@ TEST_F(NonMutatingTest, MaxElement) {
   EXPECT_EQ(*i, 3);
 }
 
+TEST_F(NonMutatingTest, MaxElementTemporarySpan) {
+  int* i = absl::c_max_element(absl::MakeSpan(vector_));
+  ASSERT_TRUE(i != std::next(vector_.data(), vector_.size()));
+  EXPECT_EQ(*i, 3);
+}
+
 TEST_F(NonMutatingTest, MaxElementWithPredicate) {
   std::list<int>::iterator i =
       absl::c_max_element(sequence_, std::greater<int>());
   ASSERT_TRUE(i != sequence_.end());
+  EXPECT_EQ(*i, 1);
+}
+
+TEST_F(NonMutatingTest, MaxElementTemporarySpanWithPredicate) {
+  int* i = absl::c_max_element(absl::MakeSpan(vector_), std::greater<int>());
+  ASSERT_TRUE(i != std::next(vector_.data(), vector_.size()));
   EXPECT_EQ(*i, 1);
 }
 
@@ -857,7 +923,6 @@ TEST(MutatingTest, CopyNContainerWithNoSizeMethod) {
   EXPECT_THAT(actual, ElementsAre(1, 2, 0, 0, 0));
 }
 
-
 bool IsHardened() {
   bool hardened = false;
   ABSL_HARDENING_ASSERT([&hardened]() {
@@ -873,7 +938,6 @@ TEST(MutatingTest, CopyToCArrayInvalidSize) {
   (void)actual;
 #if GTEST_HAS_DEATH_TEST
   if (IsHardened()) {
-    absl::base_internal::ScopedSetAbslHardeningForTesting hardener(true);
     EXPECT_DEATH(absl::c_copy(input, actual), "");
   }
 #endif
@@ -885,7 +949,6 @@ TEST(MutatingTest, CopyNToCArrayInvalidSize) {
   (void)actual;
 #if GTEST_HAS_DEATH_TEST
   if (IsHardened()) {
-    absl::base_internal::ScopedSetAbslHardeningForTesting hardener(true);
     EXPECT_DEATH(absl::c_copy_n(input, 3, actual), "");
   }
 #endif
@@ -897,7 +960,6 @@ TEST(MutatingTest, CopyNToCArrayNGreaterThanInput) {
   (void)actual;
 #if GTEST_HAS_DEATH_TEST
   if (IsHardened()) {
-    absl::base_internal::ScopedSetAbslHardeningForTesting hardener(true);
     EXPECT_DEATH(absl::c_copy_n(input, 4, actual), "");
   }
 #endif
@@ -908,7 +970,6 @@ TEST(MutatingTest, CopyToContainerInvalidSize) {
   std::list<int> actual = {0, 0, 0};
 #if GTEST_HAS_DEATH_TEST
   if (IsHardened()) {
-    absl::base_internal::ScopedSetAbslHardeningForTesting hardener(true);
     EXPECT_DEATH(absl::c_copy(input, actual), "");
   }
 #endif
@@ -919,7 +980,6 @@ TEST(MutatingTest, CopyNToContainerNGreaterThanInput) {
   std::vector<int> actual = {0, 0, 0, 0};
 #if GTEST_HAS_DEATH_TEST
   if (IsHardened()) {
-    absl::base_internal::ScopedSetAbslHardeningForTesting hardener(true);
     EXPECT_DEATH(absl::c_copy_n(input, 4, actual), "");
   }
 #endif
@@ -930,7 +990,6 @@ TEST(MutatingTest, CopyNToContainerNGreaterThanOutput) {
   std::vector<int> actual = {0, 0};
 #if GTEST_HAS_DEATH_TEST
   if (IsHardened()) {
-    absl::base_internal::ScopedSetAbslHardeningForTesting hardener(true);
     EXPECT_DEATH(absl::c_copy_n(input, 3, actual), "");
   }
 #endif
@@ -941,7 +1000,6 @@ TEST(MutatingTest, CopyToForwardListInvalidSize) {
   std::forward_list<int> actual = {0, 0, 0};
 #if GTEST_HAS_DEATH_TEST
   if (IsHardened()) {
-    absl::base_internal::ScopedSetAbslHardeningForTesting hardener(true);
     EXPECT_DEATH(absl::c_copy(input, actual), "");
   }
 #endif
@@ -952,7 +1010,6 @@ TEST(MutatingTest, CopyNToForwardListNGreaterThanInput) {
   std::forward_list<int> actual = {0, 0, 0, 0};
 #if GTEST_HAS_DEATH_TEST
   if (IsHardened()) {
-    absl::base_internal::ScopedSetAbslHardeningForTesting hardener(true);
     EXPECT_DEATH(absl::c_copy_n(input, 4, actual), "");
   }
 #endif
@@ -963,7 +1020,6 @@ TEST(MutatingTest, CopyNToForwardListNGreaterThanOutput) {
   std::forward_list<int> actual = {0, 0};
 #if GTEST_HAS_DEATH_TEST
   if (IsHardened()) {
-    absl::base_internal::ScopedSetAbslHardeningForTesting hardener(true);
     EXPECT_DEATH(absl::c_copy_n(input, 3, actual), "");
   }
 #endif
@@ -1110,14 +1166,12 @@ TEST(MutatingTest, MoveFromCArray) {
   EXPECT_EQ(*actual[0], 1);
 }
 
-
 TEST(MutatingTest, MoveToCArrayInvalidSize) {
   std::vector<int> input = {1, 2, 3};
   int actual[2] = {0, 0};
   (void)actual;
 #if GTEST_HAS_DEATH_TEST
   if (IsHardened()) {
-    absl::base_internal::ScopedSetAbslHardeningForTesting hardener(true);
     EXPECT_DEATH(absl::c_move(input, actual), "");
   }
 #endif
@@ -1128,7 +1182,6 @@ TEST(MutatingTest, MoveToContainerInvalidSize) {
   std::list<int> actual = {0, 0, 0};
 #if GTEST_HAS_DEATH_TEST
   if (IsHardened()) {
-    absl::base_internal::ScopedSetAbslHardeningForTesting hardener(true);
     EXPECT_DEATH(absl::c_move(input, actual), "");
   }
 #endif
@@ -1139,7 +1192,6 @@ TEST(MutatingTest, MoveToForwardListInvalidSize) {
   std::forward_list<int> actual = {0, 0, 0};
 #if GTEST_HAS_DEATH_TEST
   if (IsHardened()) {
-    absl::base_internal::ScopedSetAbslHardeningForTesting hardener(true);
     EXPECT_DEATH(absl::c_move(input, actual), "");
   }
 #endif
@@ -1243,7 +1295,6 @@ TEST(MutatingTest, TransformToCArrayInvalidSize) {
   (void)actual;
 #if GTEST_HAS_DEATH_TEST
   if (IsHardened()) {
-    absl::base_internal::ScopedSetAbslHardeningForTesting hardener(true);
     EXPECT_DEATH(absl::c_transform(input, actual, [](int x) { return x * 2; }),
                  "");
   }
@@ -1257,7 +1308,6 @@ TEST(MutatingTest, BinaryTransformToCArrayInvalidSize) {
   (void)actual;
 #if GTEST_HAS_DEATH_TEST
   if (IsHardened()) {
-    absl::base_internal::ScopedSetAbslHardeningForTesting hardener(true);
     EXPECT_DEATH(absl::c_transform(input1, input2, actual, std::plus<int>()),
                  "");
   }
@@ -1269,7 +1319,6 @@ TEST(MutatingTest, TransformToContainerInvalidSize) {
   std::list<int> actual = {0, 0, 0};
 #if GTEST_HAS_DEATH_TEST
   if (IsHardened()) {
-    absl::base_internal::ScopedSetAbslHardeningForTesting hardener(true);
     EXPECT_DEATH(absl::c_transform(input, actual, [](int x) { return x * 2; }),
                  "");
   }
@@ -1282,7 +1331,6 @@ TEST(MutatingTest, BinaryTransformToContainerInvalidSize) {
   std::vector<int> actual = {0, 0, 0};
 #if GTEST_HAS_DEATH_TEST
   if (IsHardened()) {
-    absl::base_internal::ScopedSetAbslHardeningForTesting hardener(true);
     EXPECT_DEATH(absl::c_transform(input1, input2, actual, std::plus<int>()),
                  "");
   }
@@ -1295,7 +1343,6 @@ TEST(MutatingTest, BinaryTransformInput2InvalidSize) {
   std::vector<int> actual = {0};
 #if GTEST_HAS_DEATH_TEST
   if (IsHardened()) {
-    absl::base_internal::ScopedSetAbslHardeningForTesting hardener(true);
     EXPECT_DEATH(absl::c_transform(input1, input2, actual, std::plus<int>()),
                  "");
   }
@@ -1308,7 +1355,6 @@ TEST(MutatingTest, BinaryTransformInput1InvalidSize) {
   std::vector<int> actual = {0};
 #if GTEST_HAS_DEATH_TEST
   if (IsHardened()) {
-    absl::base_internal::ScopedSetAbslHardeningForTesting hardener(true);
     EXPECT_DEATH(absl::c_transform(input1, input2, actual, std::plus<int>()),
                  "");
   }
@@ -1357,6 +1403,18 @@ TEST(MutatingTest, SortWithPredicate) {
   EXPECT_THAT(test_vector, ElementsAre(4, 3, 2, 1));
 }
 
+TEST(MutatingTest, SortTemporarySpan) {
+  std::vector<int> test_vector = {2, 3, 1, 4};
+  absl::c_sort(absl::MakeSpan(test_vector));
+  EXPECT_THAT(test_vector, ElementsAre(1, 2, 3, 4));
+}
+
+TEST(MutatingTest, SortTemporarySpanWithPredicate) {
+  std::vector<int> test_vector = {2, 3, 1, 4};
+  absl::c_sort(absl::MakeSpan(test_vector), std::greater<int>());
+  EXPECT_THAT(test_vector, ElementsAre(4, 3, 2, 1));
+}
+
 // For absl::c_stable_sort tests. Needs an operator< that does not cover all
 // fields so that the test can check the sort preserves order of equal elements.
 struct Element {
@@ -1388,6 +1446,24 @@ TEST(MutatingTest, StableSortWithPredicate) {
   absl::c_stable_sort(test_vector, [](const Element& e1, const Element& e2) {
     return e2 < e1;
   });
+  EXPECT_THAT(test_vector,
+              ElementsAre(IsElement(2, 1), IsElement(2, 0), IsElement(2, 2),
+                          IsElement(1, 1), IsElement(1, 0)));
+}
+
+TEST(MutatingTest, StableSortTemporarySpan) {
+  std::vector<Element> test_vector = {{1, 1}, {2, 1}, {2, 0}, {1, 0}, {2, 2}};
+  absl::c_stable_sort(absl::MakeSpan(test_vector));
+  EXPECT_THAT(test_vector,
+              ElementsAre(IsElement(1, 1), IsElement(1, 0), IsElement(2, 1),
+                          IsElement(2, 0), IsElement(2, 2)));
+}
+
+TEST(MutatingTest, StableSortTemporarySpanWithPredicate) {
+  std::vector<Element> test_vector = {{1, 1}, {2, 1}, {2, 0}, {1, 0}, {2, 2}};
+  absl::c_stable_sort(
+      absl::MakeSpan(test_vector),
+      [](const Element& e1, const Element& e2) { return e2 < e1; });
   EXPECT_THAT(test_vector,
               ElementsAre(IsElement(2, 1), IsElement(2, 0), IsElement(2, 2),
                           IsElement(1, 1), IsElement(1, 0)));
@@ -1522,6 +1598,15 @@ TEST(MutatingTest, PartialSort) {
   EXPECT_THAT(absl::MakeSpan(sequence.data(), 2), ElementsAre(42, 5));
 }
 
+TEST(MutatingTest, PartialSortTemporarySpan) {
+  std::vector<int> sequence{5, 3, 42, 0};
+  absl::c_partial_sort(absl::MakeSpan(sequence), std::next(sequence.data(), 2));
+  EXPECT_THAT(absl::MakeSpan(sequence).first(2), ElementsAre(0, 3));
+  absl::c_partial_sort(absl::MakeSpan(sequence), std::next(sequence.data(), 2),
+                       std::greater<int>());
+  EXPECT_THAT(absl::MakeSpan(sequence).first(2), ElementsAre(42, 5));
+}
+
 TEST(MutatingTest, PartialSortCopy) {
   const std::vector<int> initial = {5, 3, 42, 0};
   std::vector<int> actual(2);
@@ -1653,6 +1738,23 @@ TEST(HeapOperationsTest, WithComparator) {
   EXPECT_FALSE(absl::c_is_heap(heap, greater()));
 }
 
+TEST(HeapOperationsTest, SortHeapTemporarySpan) {
+  std::vector<int> heap = {1, 2, 3, 4};
+  absl::c_make_heap(heap);
+  absl::c_sort_heap(absl::MakeSpan(heap));
+  EXPECT_THAT(heap, ElementsAre(1, 2, 3, 4));
+  EXPECT_FALSE(absl::c_is_heap(heap));
+}
+
+TEST(HeapOperationsTest, SortHeapTemporarySpanWithComparator) {
+  using greater = std::greater<int>;
+  std::vector<int> heap = {4, 3, 2, 1};
+  absl::c_make_heap(heap, greater());
+  absl::c_sort_heap(absl::MakeSpan(heap), greater());
+  EXPECT_THAT(heap, ElementsAre(4, 3, 2, 1));
+  EXPECT_FALSE(absl::c_is_heap(heap, greater()));
+}
+
 TEST(MutatingTest, PermutationOperations) {
   std::vector<int> initial = {1, 2, 3, 4};
   std::vector<int> permuted = initial;
@@ -1765,7 +1867,7 @@ TEST(ConstexprTest, Contains) {
 TEST(ConstexprTest, FindIf) {
   static constexpr std::array<int, 3> kArray = {1, 2, 3};
   static_assert(absl::c_find_if(kArray, [](int x) { return x > 2; }) ==
-                kArray.begin() + 2);
+                std::next(kArray.begin(), 2));
   static_assert(absl::c_find_if(kArray, [](int x) { return x > 5; }) ==
                 kArray.end());
 }
@@ -1781,7 +1883,8 @@ TEST(ConstexprTest, FindIfNot) {
 TEST(ConstexprTest, FindEnd) {
   static constexpr std::array<int, 5> kHaystack = {1, 2, 3, 2, 3};
   static constexpr std::array<int, 2> kNeedle = {2, 3};
-  static_assert(absl::c_find_end(kHaystack, kNeedle) == kHaystack.begin() + 3);
+  static_assert(absl::c_find_end(kHaystack, kNeedle) ==
+                std::next(kHaystack.begin(), 3));
 }
 
 TEST(ConstexprTest, FindFirstOf) {
@@ -1791,7 +1894,7 @@ TEST(ConstexprTest, FindFirstOf) {
 
 TEST(ConstexprTest, AdjacentFind) {
   static constexpr std::array<int, 4> kArray = {1, 2, 2, 3};
-  static_assert(absl::c_adjacent_find(kArray) == kArray.begin() + 1);
+  static_assert(absl::c_adjacent_find(kArray) == std::next(kArray.begin(), 1));
 }
 
 TEST(ConstexprTest, AdjacentFindWithPredicate) {
@@ -1906,14 +2009,14 @@ TEST(ConstexprTest, ContainsSubrangeWithPredicate) {
 TEST(ConstexprTest, SearchN) {
   static constexpr std::array<int, 4> kArray = {1, 2, 2, 3};
   static_assert(absl::c_search_n(kArray, 1, 1) == kArray.begin());
-  static_assert(absl::c_search_n(kArray, 2, 2) == kArray.begin() + 1);
+  static_assert(absl::c_search_n(kArray, 2, 2) == std::next(kArray.begin(), 1));
   static_assert(absl::c_search_n(kArray, 1, 4) == kArray.end());
 }
 
 TEST(ConstexprTest, SearchNWithPredicate) {
   static constexpr std::array<int, 4> kArray = {1, 2, 2, 3};
   static_assert(absl::c_search_n(kArray, 1, 1, std::not_equal_to<int>()) ==
-                kArray.begin() + 1);
+                std::next(kArray.begin(), 1));
   static_assert(absl::c_search_n(kArray, 2, 2, std::not_equal_to<int>()) ==
                 kArray.end());
   static_assert(absl::c_search_n(kArray, 1, 4, std::not_equal_to<int>()) ==
@@ -2146,7 +2249,7 @@ TEST(ConstexprTest, Rotate) {
   static constexpr std::array kArray = {1, 2, 3};
   static constexpr auto kArrayRotate = [] {
     std::array array = kArray;
-    absl::c_rotate(array, array.begin() + 1);
+    absl::c_rotate(array, std::next(array.begin(), 1));
     return array;
   }();
   static_assert(kArrayRotate == std::array{2, 3, 1});
@@ -2156,7 +2259,7 @@ TEST(ConstexprTest, RotateCopy) {
   static constexpr std::array kArray = {1, 2, 3};
   static constexpr auto kArrayRotateCopy = [] {
     std::array<int, 3> array;
-    absl::c_rotate_copy(kArray, kArray.begin() + 1, array.begin());
+    absl::c_rotate_copy(kArray, std::next(kArray.begin(), 1), array.begin());
     return array;
   }();
   static_assert(kArrayRotateCopy == std::array{2, 3, 1});
@@ -2240,7 +2343,7 @@ TEST(ConstexprTest, PartialSort) {
   static constexpr std::array kArray = {3, 1, 4, 2};
   static constexpr auto kArrayPartialSort = [] {
     std::array array = kArray;
-    absl::c_partial_sort(array, array.begin() + 2);
+    absl::c_partial_sort(array, std::next(array.begin(), 2));
     return array;
   }();
   static_assert(kArrayPartialSort[0] == 1);
@@ -2251,7 +2354,7 @@ TEST(ConstexprTest, PartialSortWithPredicate) {
   static constexpr std::array kArray = {3, 1, 4, 2};
   static constexpr auto kArrayPartialSort = [] {
     std::array array = kArray;
-    absl::c_partial_sort(array, array.begin() + 2, std::greater<>());
+    absl::c_partial_sort(array, std::next(array.begin(), 2), std::greater<>());
     return array;
   }();
   static_assert(kArrayPartialSort[0] == 4);
@@ -2285,7 +2388,7 @@ TEST(ConstexprTest, IsSortedUntil) {
   static_assert(absl::c_is_sorted_until(kSortedArray) == kSortedArray.end());
   static constexpr std::array kUnsortedArray = {1, 3, 2};
   static_assert(absl::c_is_sorted_until(kUnsortedArray) ==
-                kUnsortedArray.begin() + 2);
+                std::next(kUnsortedArray.begin(), 2));
 }
 
 TEST(ConstexprTest, IsSortedUntilWithPredicate) {
@@ -2294,14 +2397,14 @@ TEST(ConstexprTest, IsSortedUntilWithPredicate) {
                 kSortedArray.end());
   static constexpr std::array kUnsortedArray = {1, 3, 2};
   static_assert(absl::c_is_sorted_until(kUnsortedArray, std::greater<>()) ==
-                kUnsortedArray.begin() + 1);
+                std::next(kUnsortedArray.begin(), 1));
 }
 
 TEST(ConstexprTest, NthElement) {
   static constexpr std::array kArray = {2, 1, 3, 4};
   static constexpr auto kArrayNthElement = [] {
     std::array array = kArray;
-    absl::c_nth_element(array, array.begin() + 2);
+    absl::c_nth_element(array, std::next(array.begin(), 2));
     return array;
   }();
   static_assert(kArrayNthElement[2] == 3);
@@ -2314,7 +2417,7 @@ TEST(ConstexprTest, NthElementWithPredicate) {
   static constexpr std::array kArray = {1, 2, 3, 4};
   static constexpr auto kArrayNthElement = [] {
     std::array array = kArray;
-    absl::c_nth_element(array, array.begin() + 2, std::greater<>());
+    absl::c_nth_element(array, std::next(array.begin(), 2), std::greater<>());
     return array;
   }();
   static_assert(kArrayNthElement[2] == 2);
@@ -2329,42 +2432,42 @@ TEST(ConstexprTest, NthElementWithPredicate) {
 TEST(ConstexprTest, LowerBound) {
   static constexpr std::array kArray = {1, 2, 3, 4};
   static constexpr auto kLowerBound = absl::c_lower_bound(kArray, 2);
-  static_assert(kLowerBound == kArray.begin() + 1);
+  static_assert(kLowerBound == std::next(kArray.begin(), 1));
 }
 
 TEST(ConstexprTest, LowerBoundWithPredicate) {
   static constexpr std::array kArray = {4, 3, 2, 1};
   static constexpr auto kLowerBound =
       absl::c_lower_bound(kArray, 2, std::greater<>());
-  static_assert(kLowerBound == kArray.begin() + 2);
+  static_assert(kLowerBound == std::next(kArray.begin(), 2));
 }
 
 TEST(ConstexprTest, UpperBound) {
   static constexpr std::array kArray = {1, 2, 3, 4};
   static constexpr auto kUpperBound = absl::c_upper_bound(kArray, 2);
-  static_assert(kUpperBound == kArray.begin() + 2);
+  static_assert(kUpperBound == std::next(kArray.begin(), 2));
 }
 
 TEST(ConstexprTest, UpperBoundWithPredicate) {
   static constexpr std::array kArray = {4, 3, 2, 1};
   static constexpr auto kUpperBound =
       absl::c_upper_bound(kArray, 2, std::greater<>());
-  static_assert(kUpperBound == kArray.begin() + 3);
+  static_assert(kUpperBound == std::next(kArray.begin(), 3));
 }
 
 TEST(ConstexprTest, EqualRange) {
   static constexpr std::array kArray = {1, 2, 3, 4};
   static constexpr auto kEqualRange = absl::c_equal_range(kArray, 2);
-  static_assert(kEqualRange.first == kArray.begin() + 1);
-  static_assert(kEqualRange.second == kArray.begin() + 2);
+  static_assert(kEqualRange.first == std::next(kArray.begin(), 1));
+  static_assert(kEqualRange.second == std::next(kArray.begin(), 2));
 }
 
 TEST(ConstexprTest, EqualRangeWithPredicate) {
   static constexpr std::array kArray = {4, 3, 2, 1};
   static constexpr auto kEqualRange =
       absl::c_equal_range(kArray, 2, std::greater<>());
-  static_assert(kEqualRange.first == kArray.begin() + 2);
-  static_assert(kEqualRange.second == kArray.begin() + 3);
+  static_assert(kEqualRange.first == std::next(kArray.begin(), 2));
+  static_assert(kEqualRange.second == std::next(kArray.begin(), 3));
 }
 
 TEST(ConstexprTest, BinarySearch) {
@@ -2598,7 +2701,8 @@ TEST(ConstexprTest, IsHeapUntil) {
   static constexpr std::array kHeap = {4, 2, 3, 1};
   static_assert(absl::c_is_heap_until(kHeap) == kHeap.end());
   static constexpr std::array kNotHeap = {4, 2, 3, 5};
-  static_assert(absl::c_is_heap_until(kNotHeap) == kNotHeap.begin() + 3);
+  static_assert(absl::c_is_heap_until(kNotHeap) ==
+                std::next(kNotHeap.begin(), 3));
 }
 
 TEST(ConstexprTest, IsHeapUntilWithPredicate) {
@@ -2606,7 +2710,7 @@ TEST(ConstexprTest, IsHeapUntilWithPredicate) {
   static_assert(absl::c_is_heap_until(kHeap, std::greater<>()) == kHeap.end());
   static constexpr std::array kNotHeap = {1, 2, 3, 0};
   static_assert(absl::c_is_heap_until(kNotHeap, std::greater<>()) ==
-                kNotHeap.begin() + 3);
+                std::next(kNotHeap.begin(), 3));
 }
 
 TEST(ConstexprTest, LexicographicalCompare) {

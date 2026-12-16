@@ -17,12 +17,7 @@
 
 #include <string.h>
 
-#ifdef _MSC_VER
-#include <winsock2.h>  // For timeval
-#else
-#include <sys/time.h>
-#endif
-
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -41,6 +36,12 @@
 #include "absl/time/civil_time.h"
 #include "absl/time/time.h"
 #include "absl/types/span.h"
+
+#ifdef _MSC_VER
+#include <winsock2.h>  // For timeval
+#else
+#include <sys/time.h>
+#endif
 
 namespace absl {
 ABSL_NAMESPACE_BEGIN
@@ -125,7 +126,10 @@ size_t FormatBoundedFields(absl::LogSeverity severity, absl::Time timestamp,
                                        p);
   p += 2;
   *p++ = '.';
-  const int64_t usecs = absl::ToInt64Microseconds(ci.subsecond);
+  // `ci.subsecond` is +/-InfiniteDuration() for absl::InfiniteFuture() and
+  // absl::InfinitePast(), so clamp it to the range PutTwoDigits() can encode.
+  const int64_t usecs =
+      std::clamp<int64_t>(absl::ToInt64Microseconds(ci.subsecond), 0, 999999);
   absl::numbers_internal::PutTwoDigits(static_cast<uint32_t>(usecs / 10000), p);
   p += 2;
   absl::numbers_internal::PutTwoDigits(static_cast<uint32_t>(usecs / 100 % 100),

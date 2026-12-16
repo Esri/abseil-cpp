@@ -17,6 +17,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -31,6 +32,9 @@
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 
+namespace absl {
+ABSL_NAMESPACE_BEGIN
+namespace type_traits_internal {
 namespace {
 
 using ::testing::StaticAssertTypeEq;
@@ -277,9 +281,9 @@ TEST(TypeTraitsTest, IsNothrowSwappable) {
 }
 
 TEST(TriviallyRelocatable, PrimitiveTypes) {
-  static_assert(absl::is_trivially_relocatable<int>::value, "");
-  static_assert(absl::is_trivially_relocatable<char>::value, "");
-  static_assert(absl::is_trivially_relocatable<void*>::value, "");
+  static_assert(absl::is_trivially_relocatable<int>::value);
+  static_assert(absl::is_trivially_relocatable<char>::value);
+  static_assert(absl::is_trivially_relocatable<void*>::value);
 }
 
 // User-defined types can be trivially relocatable as long as they don't have a
@@ -290,7 +294,7 @@ TEST(TriviallyRelocatable, UserDefinedTriviallyRelocatable) {
     int y;
   };
 
-  static_assert(absl::is_trivially_relocatable<S>::value, "");
+  static_assert(absl::is_trivially_relocatable<S>::value);
 }
 
 // A user-provided move constructor disqualifies a type from being trivially
@@ -300,7 +304,7 @@ TEST(TriviallyRelocatable, UserProvidedMoveConstructor) {
     S(S&&) {}  // NOLINT(modernize-use-equals-default)
   };
 
-  static_assert(!absl::is_trivially_relocatable<S>::value, "");
+  static_assert(!absl::is_trivially_relocatable<S>::value);
 }
 
 // A user-provided copy constructor disqualifies a type from being trivially
@@ -310,7 +314,7 @@ TEST(TriviallyRelocatable, UserProvidedCopyConstructor) {
     S(const S&) {}  // NOLINT(modernize-use-equals-default)
   };
 
-  static_assert(!absl::is_trivially_relocatable<S>::value, "");
+  static_assert(!absl::is_trivially_relocatable<S>::value);
 }
 
 // A user-provided copy assignment operator disqualifies a type from
@@ -323,7 +327,7 @@ TEST(TriviallyRelocatable, UserProvidedCopyAssignment) {
     }
   };
 
-  static_assert(!absl::is_trivially_relocatable<S>::value, "");
+  static_assert(!absl::is_trivially_relocatable<S>::value);
 }
 
 // A user-provided move assignment operator disqualifies a type from
@@ -334,7 +338,7 @@ TEST(TriviallyRelocatable, UserProvidedMoveAssignment) {
     S& operator=(S&&) { return *this; }  // NOLINT(modernize-use-equals-default)
   };
 
-  static_assert(!absl::is_trivially_relocatable<S>::value, "");
+  static_assert(!absl::is_trivially_relocatable<S>::value);
 }
 
 // A user-provided destructor disqualifies a type from being trivially
@@ -344,7 +348,7 @@ TEST(TriviallyRelocatable, UserProvidedDestructor) {
     ~S() {}  // NOLINT(modernize-use-equals-default)
   };
 
-  static_assert(!absl::is_trivially_relocatable<S>::value, "");
+  static_assert(!absl::is_trivially_relocatable<S>::value);
 }
 
 TEST(Ownership, References) {
@@ -473,4 +477,73 @@ TEST(IsConstantEvaluated, is_constant_evaluated) {
 #endif  // ABSL_HAVE_CONSTANT_EVALUATED
 }
 
+enum UnscopedEnum { kUnscoped };
+enum class ScopedEnum { kScoped };
+union TrivialUnion {
+  int a;
+  void* b;
+};
+struct TrivialMoveNonTrivialCopy {
+  TrivialMoveNonTrivialCopy(const TrivialMoveNonTrivialCopy&) {}  // NOLINT
+  TrivialMoveNonTrivialCopy(TrivialMoveNonTrivialCopy&&) = default;
+};
+struct TrivialCopyNonTrivialMove {
+  TrivialCopyNonTrivialMove(const TrivialCopyNonTrivialMove&) = default;
+  TrivialCopyNonTrivialMove(TrivialCopyNonTrivialMove&&) {}  // NOLINT
+};
+struct TrivialCopyNoMove {
+  TrivialCopyNoMove(const TrivialCopyNoMove&) = default;
+  TrivialCopyNoMove(TrivialCopyNoMove&&) = delete;
+};
+
+TEST(ShouldPreferPassByValueOverRRef, Basic) {
+  static_assert(ShouldPreferPassByValueOverRRef<int>::value);
+  static_assert(ShouldPreferPassByValueOverRRef<void*>::value);
+  static_assert(ShouldPreferPassByValueOverRRef<UnscopedEnum>::value);
+  static_assert(ShouldPreferPassByValueOverRRef<ScopedEnum>::value);
+  static_assert(ShouldPreferPassByValueOverRRef<TrivialUnion>::value);
+  static_assert(ShouldPreferPassByValueOverRRef<std::string_view>::value);
+  static_assert(ShouldPreferPassByValueOverRRef<std::pair<int, int>>::value);
+  static_assert(ShouldPreferPassByValueOverRRef<std::pair<char, int>>::value);
+  static_assert(
+      ShouldPreferPassByValueOverRRef<TrivialMoveNonTrivialCopy>::value);
+  static_assert(
+      !ShouldPreferPassByValueOverRRef<TrivialCopyNonTrivialMove>::value);
+  static_assert(
+      !ShouldPreferPassByValueOverRRef<TrivialCopyNoMove>::value);
+  static_assert(!ShouldPreferPassByValueOverRRef<void>::value);
+  static_assert(!ShouldPreferPassByValueOverRRef<char[3]>::value);
+  static_assert(!ShouldPreferPassByValueOverRRef<char[4]>::value);
+  static_assert(!ShouldPreferPassByValueOverRRef<std::string>::value);
+  static_assert(!ShouldPreferPassByValueOverRRef<std::shared_ptr<int>>::value);
+}
+
+TEST(ShouldPreferPassByValueOverConstRef, Basic) {
+  static_assert(ShouldPreferPassByValueOverConstRef<int>::value);
+  static_assert(ShouldPreferPassByValueOverConstRef<void*>::value);
+  static_assert(ShouldPreferPassByValueOverConstRef<UnscopedEnum>::value);
+  static_assert(ShouldPreferPassByValueOverConstRef<ScopedEnum>::value);
+  static_assert(ShouldPreferPassByValueOverConstRef<TrivialUnion>::value);
+  static_assert(ShouldPreferPassByValueOverConstRef<std::string_view>::value);
+  static_assert(
+      ShouldPreferPassByValueOverConstRef<std::pair<int, int>>::value);
+  static_assert(
+      ShouldPreferPassByValueOverConstRef<std::pair<char, int>>::value);
+  static_assert(
+      !ShouldPreferPassByValueOverConstRef<TrivialMoveNonTrivialCopy>::value);
+  static_assert(
+      !ShouldPreferPassByValueOverConstRef<TrivialCopyNonTrivialMove>::value);
+  static_assert(
+      !ShouldPreferPassByValueOverConstRef<TrivialCopyNoMove>::value);
+  static_assert(!ShouldPreferPassByValueOverConstRef<void>::value);
+  static_assert(!ShouldPreferPassByValueOverConstRef<char[3]>::value);
+  static_assert(!ShouldPreferPassByValueOverConstRef<char[4]>::value);
+  static_assert(!ShouldPreferPassByValueOverConstRef<std::string>::value);
+  static_assert(
+      !ShouldPreferPassByValueOverConstRef<std::shared_ptr<int>>::value);
+}
+
 }  // namespace
+}  // namespace type_traits_internal
+ABSL_NAMESPACE_END
+}  // namespace absl

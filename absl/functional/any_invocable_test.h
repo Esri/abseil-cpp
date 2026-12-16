@@ -24,8 +24,6 @@
 #ifndef ABSL_FUNCTIONAL_ANY_INVOCABLE_TEST_H_
 #define ABSL_FUNCTIONAL_ANY_INVOCABLE_TEST_H_
 
-#include "absl/functional/any_invocable.h"
-
 #include <cstddef>
 #include <cstdlib>
 #include <functional>
@@ -34,16 +32,24 @@
 #include <memory>
 #include <numeric>
 #include <type_traits>
+#include <utility>
 
 #include "gtest/gtest.h"
 #include "absl/base/config.h"
 #include "absl/base/nullability.h"
+#include "absl/functional/any_invocable.h"
 #include "absl/meta/type_traits.h"
 #include "absl/utility/utility.h"
 
 static_assert(absl::internal_any_invocable::kStorageSize >= sizeof(void*),
               "These tests assume that the small object storage is at least "
               "the size of a pointer.");
+static_assert(
+    std::is_trivially_copyable_v<absl::internal_any_invocable::TypeErasedState>,
+    "TypeErasedState must remain trivially copyable.");
+static_assert(std::is_trivially_default_constructible_v<
+                  absl::internal_any_invocable::TypeErasedState>,
+              "TypeErasedState must remain trivially default-constructible.");
 
 namespace absl_any_invocable_test {
 
@@ -59,15 +65,14 @@ struct Wrapper {
 // This will cause a recursive trait instantiation if the SFINAE checks are
 // not ordered correctly for constructibility.
 static_assert(std::is_constructible_v<Wrapper<absl::AnyInvocable<void()>>,
-                                      Wrapper<absl::AnyInvocable<void()>>>,
-              "");
+                                      Wrapper<absl::AnyInvocable<void()>>>);
 
 // A metafunction that takes the cv and l-value reference qualifiers that were
 // associated with a function type (here passed via qualifiers of an object
 // type), and .
 template <class Qualifiers, class This>
 struct QualifiersForThisImpl {
-  static_assert(std::is_object_v<This>, "");
+  static_assert(std::is_object_v<This>);
   using type =
       std::conditional_t<std::is_const_v<Qualifiers>, const This, This>&;
 };
@@ -78,7 +83,7 @@ struct QualifiersForThisImpl<Qualifiers&, This>
 
 template <class Qualifiers, class This>
 struct QualifiersForThisImpl<Qualifiers&&, This> {
-  static_assert(std::is_object_v<This>, "");
+  static_assert(std::is_object_v<This>);
   using type =
       std::conditional_t<std::is_const_v<Qualifiers>, const This, This>&&;
 };
@@ -1280,8 +1285,8 @@ TYPED_TEST_P(AnyInvTestNonRvalue, NonMoveableResultType) {
     Result(Result&&) = delete;
   };
 
-  static_assert(!std::is_move_constructible_v<Result>, "");
-  static_assert(!std::is_copy_constructible_v<Result>, "");
+  static_assert(!std::is_move_constructible_v<Result>);
+  static_assert(!std::is_copy_constructible_v<Result>);
 
   // Assumption check: it should nevertheless be possible to use functors that
   // return a Result struct according to the language rules.
@@ -1358,8 +1363,8 @@ TYPED_TEST_P(AnyInvTestRvalue, NonMoveableResultType) {
     Result(Result&&) = delete;
   };
 
-  static_assert(!std::is_move_constructible_v<Result>, "");
-  static_assert(!std::is_copy_constructible_v<Result>, "");
+  static_assert(!std::is_move_constructible_v<Result>);
+  static_assert(!std::is_copy_constructible_v<Result>);
 
   // Assumption check: it should nevertheless be possible to use functors that
   // return a Result struct according to the language rules.
@@ -1590,9 +1595,8 @@ REGISTER_TYPED_TEST_SUITE_P(AnyInvTestRvalue,
 
 // Minimal SFINAE testing for platforms where we can't run the tests, but we can
 // build binaries for.
-static_assert(std::is_convertible_v<void (*)(), absl::AnyInvocable<void() &&>>,
-              "");
-static_assert(!std::is_convertible_v<void*, absl::AnyInvocable<void() &&>>, "");
+static_assert(std::is_convertible_v<void (*)(), absl::AnyInvocable<void() &&>>);
+static_assert(!std::is_convertible_v<void*, absl::AnyInvocable<void() &&>>);
 
 }  // namespace absl_any_invocable_test
 

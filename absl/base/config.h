@@ -328,7 +328,7 @@ static_assert(ABSL_INTERNAL_INLINE_NAMESPACE_STR[0] != 'h' ||
 //   AsmJS                             __asmjs__
 //   WebAssembly (Emscripten)          __EMSCRIPTEN__
 //   Fuchsia                           __Fuchsia__
-//   WebAssembly (WASI)                _WASI_EMULATED_MMAN (implies __wasi__)
+//   WebAssembly (WASI)                __wasi__
 //
 // Note that since Android defines both __ANDROID__ and __linux__, one
 // may probe for either Linux or Android by simply testing for __linux__.
@@ -339,13 +339,12 @@ static_assert(ABSL_INTERNAL_INLINE_NAMESPACE_STR[0] != 'h' ||
 // POSIX.1-2001.
 #ifdef ABSL_HAVE_MMAP
 #error ABSL_HAVE_MMAP cannot be directly set
-#elif defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) || \
-    defined(_AIX) || defined(__ros__) || defined(__asmjs__) ||            \
-    defined(__EMSCRIPTEN__) || defined(__Fuchsia__) || defined(__sun) ||  \
-    defined(__myriad2__) || defined(__HAIKU__) || defined(__OpenBSD__) || \
-    defined(__NetBSD__) || defined(__QNX__) || defined(__VXWORKS__) ||    \
-    defined(__hexagon__) || defined(__XTENSA__) ||                        \
-    defined(_WASI_EMULATED_MMAN)
+#elif defined(__wasi__)
+// Avoid mmap on WASI unless _WASI_EMULATED_MMAN is defined.
+#if defined(_WASI_EMULATED_MMAN)
+#define ABSL_HAVE_MMAP 1
+#endif
+#elif __has_include(<sys/mman.h>)
 #define ABSL_HAVE_MMAP 1
 #endif
 
@@ -771,7 +770,8 @@ static_assert(ABSL_INTERNAL_INLINE_NAMESPACE_STR[0] != 'h' ||
 #endif
 #ifdef __cpp_lib_is_constant_evaluated
 #define ABSL_HAVE_CONSTANT_EVALUATED 1
-#elif ABSL_HAVE_BUILTIN(__builtin_is_constant_evaluated)
+#elif ABSL_HAVE_BUILTIN(__builtin_is_constant_evaluated) || \
+    (defined(_MSC_VER) && _MSC_VER >= 1925)
 #define ABSL_HAVE_CONSTANT_EVALUATED 1
 #endif
 

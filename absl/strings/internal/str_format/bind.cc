@@ -217,6 +217,10 @@ bool FormatUntyped(FormatRawSinkImpl raw_sink,
   return ConvertAll(format, args, Converter(&sink));
 }
 
+Streamable::Streamable(const UntypedFormatSpecImpl& format,
+                       absl::Span<const FormatArgImpl> args)
+    : format_(format), args_(args.begin(), args.end()) {}
+
 std::ostream& Streamable::Print(std::ostream& os) const {
   if (!FormatUntyped(&os, format_, args_)) os.setstate(std::ios::failbit);
   return os;
@@ -251,7 +255,7 @@ int FprintF(std::FILE* output, const UntypedFormatSpecImpl format,
     errno = sink.error();
     return -1;
   }
-  if (sink.count() > static_cast<size_t>(std::numeric_limits<int>::max())) {
+  if (sink.count() > size_t{std::numeric_limits<int>::max()}) {
     errno = EFBIG;
     return -1;
   }
@@ -267,6 +271,10 @@ int SnprintF(char* output, size_t size, const UntypedFormatSpecImpl format,
   }
   size_t total = sink.total_written();
   if (size) output[std::min(total, size - 1)] = 0;
+  if (total > size_t{std::numeric_limits<int>::max()}) {
+    errno = EFBIG;
+    return -1;
+  }
   return static_cast<int>(total);
 }
 
