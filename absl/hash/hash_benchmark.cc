@@ -25,7 +25,6 @@
 #include <utility>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/hash/hash.h"
 #include "absl/random/random.h"
@@ -196,7 +195,7 @@ auto MakeLongTuple() {
   auto t6 = std::tuple_cat(t5, t5);
   // Ideally this would be much larger, but some configurations can't handle
   // making tuples with that many elements. They break inside std::tuple itself.
-  static_assert(std::tuple_size<decltype(t6)>::value == 32, "");
+  static_assert(std::tuple_size_v<decltype(t6)> == 32);
   return t6;
 }
 
@@ -342,9 +341,9 @@ namespace {
 // measurements.
 static constexpr size_t kEntropySize = 16 << 10;
 static char entropy[kEntropySize + 1024];
-ABSL_ATTRIBUTE_UNUSED static const bool kInitialized = [] {
+[[maybe_unused]] static const bool kInitialized = [] {
   absl::BitGen gen;
-  static_assert(sizeof(entropy) % sizeof(uint64_t) == 0, "");
+  static_assert(sizeof(entropy) % sizeof(uint64_t) == 0);
   for (int i = 0; i != sizeof(entropy); i += sizeof(uint64_t)) {
     auto rand = absl::Uniform<uint64_t>(gen);
     memcpy(&entropy[i], &rand, sizeof(uint64_t));
@@ -365,8 +364,8 @@ struct PodPairInt64 {
 
 template <class T>
 struct PodRand {
-  static_assert(std::is_pod_v<T>, "");
-  static_assert(kEntropySize + sizeof(T) < sizeof(entropy), "");
+  static_assert(std::is_pod_v<T>);
+  static_assert(kEntropySize + sizeof(T) < sizeof(entropy));
 
   T Get(size_t i) const {
     T v;
@@ -377,7 +376,7 @@ struct PodRand {
 
 template <size_t N>
 struct StringRand {
-  static_assert(kEntropySize + N < sizeof(entropy), "");
+  static_assert(kEntropySize + N < sizeof(entropy));
 
   absl::string_view Get(size_t i) const {
     // This has a small bias towards small numbers. Because max N is ~200 this
@@ -411,3 +410,55 @@ MAKE_LATENCY_BENCHMARK(AbslHash, String17, StringRand<17>)
 MAKE_LATENCY_BENCHMARK(AbslHash, String33, StringRand<33>)
 MAKE_LATENCY_BENCHMARK(AbslHash, String65, StringRand<65>)
 MAKE_LATENCY_BENCHMARK(AbslHash, String257, StringRand<257>)
+
+namespace {
+
+template <bool kSaltFirst>
+void ShardedLookup(benchmark::State& state) {
+  static constexpr size_t kSalt = 42;
+  const size_t num_shards = static_cast<size_t>(state.range(0));
+  const size_t per_shard = static_cast<size_t>(state.range(1));
+  assert(num_shards > 0 && (num_shards & (num_shards - 1)) == 0);
+  const size_t shard_mask = num_shards - 1;
+  const size_t num_keys = num_shards * per_shard;
+
+  auto shard_index = [shard_mask](uint64_t key) {
+    size_t h = kSaltFirst ? absl::HashOf(kSalt, key) : absl::HashOf(key, kSalt);
+    return h & shard_mask;
+  };
+
+  std::vector<absl::flat_hash_set<uint64_t>> shards(num_shards);
+  for (auto& shard : shards) {
+    shard.reserve(per_shard);
+  }
+  for (uint64_t k = 0; k < num_keys; ++k) {
+    shards[shard_index(k)].insert(k);
+  }
+
+  uint64_t k = 0;
+  for (auto _ : state) {
+    bool found = shards[shard_index(k)].contains(k);
+    benchmark::DoNotOptimize(found);
+    if (++k == num_keys) {
+      k = 0;
+    }
+  }
+}
+
+void BM_ShardedLookupSaltFirst(benchmark::State& state) {
+  ShardedLookup</*kSaltFirst=*/true>(state);
+}
+BENCHMARK(BM_ShardedLookupSaltFirst)
+    ->Args({16, 512})
+    ->Args({64, 512})
+    ->Args({256, 512});
+
+void BM_ShardedLookupSaltSecond(benchmark::State& state) {
+  ShardedLookup</*kSaltFirst=*/false>(state);
+}
+BENCHMARK(BM_ShardedLookupSaltSecond)
+    ->Args({16, 512})
+    ->Args({64, 512})
+    ->Args({256, 512});
+
+}  // namespace

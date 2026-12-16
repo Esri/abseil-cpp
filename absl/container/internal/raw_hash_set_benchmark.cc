@@ -17,7 +17,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <functional>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <random>
 #include <string>
@@ -26,12 +29,16 @@
 #include <utility>
 #include <vector>
 
+#include "absl/base/config.h"
 #include "absl/base/internal/raw_logging.h"
 #include "absl/container/internal/container_memory.h"
 #include "absl/container/internal/hash_function_defaults.h"
+#include "absl/container/internal/hashtable_control_bytes.h"
 #include "absl/container/internal/raw_hash_set.h"
+#include "absl/hash/hash.h"
 #include "absl/random/random.h"
 #include "absl/strings/str_format.h"
+#include "absl/strings/string_view.h"
 #include "benchmark/benchmark.h"
 
 namespace absl {
@@ -69,7 +76,47 @@ struct IntPolicy {
     return std::forward<F>(f)(x, x);
   }
 
-  template <class Hash, bool kIsDefault>
+  template <class Hash, bool kIsAbsl, size_t kSeedShift>
+  static constexpr HashSlotFn get_hash_slot_fn() {
+    return nullptr;
+  }
+};
+
+struct RelocatableIntPolicy : IntPolicy {
+  static std::true_type destroy(void*, int64_t*) { return {}; }
+  static std::true_type transfer(void*, int64_t* new_slot, int64_t* old_slot) {
+    *new_slot = *old_slot;
+    return {};
+  }
+};
+
+struct IntArrayPolicy {
+  using slot_type = std::array<int64_t, 3>;
+  using key_type = std::array<int64_t, 3>;
+  using init_type = std::array<int64_t, 3>;
+
+  using DefaultHash = void;
+  using DefaultEq = void;
+  using DefaultAlloc = void;
+
+  static void construct(void*, slot_type* slot, const init_type& v) {
+    *slot = v;
+  }
+  static std::true_type destroy(void*, slot_type*) { return std::true_type{}; }
+  static std::true_type transfer(void*, slot_type* new_slot,
+                                 slot_type* old_slot) {
+    *new_slot = *old_slot;
+    return std::true_type{};
+  }
+
+  static slot_type& element(slot_type* slot) { return *slot; }
+
+  template <class F>
+  static auto apply(F&& f, slot_type x) -> decltype(std::forward<F>(f)(x, x)) {
+    return std::forward<F>(f)(x, x);
+  }
+
+  template <class Hash, bool kIsDefault, size_t kSeedShift>
   static constexpr HashSlotFn get_hash_slot_fn() {
     return nullptr;
   }
@@ -136,7 +183,7 @@ class StringPolicy {
                       PairArgs(std::forward<Args>(args)...));
   }
 
-  template <class Hash, bool kIsDefault>
+  template <class Hash, bool kIsAbsl, size_t kSeedShift>
   static constexpr HashSlotFn get_hash_slot_fn() {
     return nullptr;
   }
@@ -152,7 +199,18 @@ struct StringEq : std::equal_to<absl::string_view> {
 struct StringTable
     : raw_hash_set<StringPolicy, StringHash, StringEq, std::allocator<int>> {
   using Base = typename StringTable::raw_hash_set;
-  StringTable() {}
+  StringTable() = default;
+  using Base::Base;
+};
+
+struct IntArrayTable
+    : raw_hash_set<
+          IntArrayPolicy,
+          container_internal::hash_default_hash<std::array<int64_t, 3>>,
+          std::equal_to<std::array<int64_t, 3>>,
+          std::allocator<std::array<int64_t, 3>>> {
+  using Base = typename IntArrayTable::raw_hash_set;
+  IntArrayTable() = default;
   using Base::Base;
 };
 
@@ -160,7 +218,39 @@ struct IntTable
     : raw_hash_set<IntPolicy, container_internal::hash_default_hash<int64_t>,
                    std::equal_to<int64_t>, std::allocator<int64_t>> {
   using Base = typename IntTable::raw_hash_set;
-  IntTable() {}
+  IntTable() = default;
+  using Base::Base;
+};
+
+using RelocatableIntTable =
+    raw_hash_set<RelocatableIntPolicy,
+                 container_internal::hash_default_hash<int64_t>,
+                 std::equal_to<int64_t>, std::allocator<int64_t>>;
+
+struct MyInt {
+  int64_t value;
+
+  template <typename H>
+  friend H AbslHashValue(H h, const MyInt& x) {
+    return H::combine(std::move(h), x.value);
+  }
+};
+
+using TransparentIntHash = absl::TransparentHash<int64_t, MyInt>;
+
+struct TransparentIntEq {
+  using is_transparent = void;
+  bool operator()(int64_t x, MyInt y) const { return x == y.value; }
+  bool operator()(MyInt x, MyInt y) const { return x.value == y.value; }
+  bool operator()(MyInt x, int64_t y) const { return x.value == y; }
+  bool operator()(int64_t x, int64_t y) const { return x == y; }
+};
+
+struct TransparentIntTable
+    : raw_hash_set<IntPolicy, TransparentIntHash, TransparentIntEq,
+                   std::allocator<int64_t>> {
+  using Base = typename TransparentIntTable::raw_hash_set;
+  TransparentIntTable() = default;
   using Base::Base;
 };
 
@@ -455,6 +545,27 @@ BENCHMARK(BM_ReserveIntTable)
     ->Arg(256)
     ->Arg(512);
 
+// value_type is trivially destructible, so the benchmark isn't measuring
+// ~value_type() time.
+void BM_DestructNonSooTableOneElement(benchmark::State& state) {
+  constexpr size_t kBatchSize = 1024;
+  constexpr size_t kReserveSize = 1;
+
+  std::vector<IntArrayTable> tables;
+  while (state.KeepRunningBatch(kBatchSize)) {
+    benchmark::DoNotOptimize(tables);
+    state.PauseTiming();
+    tables.resize(kBatchSize);
+    for (auto& t : tables) {
+      t.reserve(kReserveSize);
+    }
+    state.ResumeTiming();
+    benchmark::DoNotOptimize(tables);
+    tables.clear();
+  }
+}
+BENCHMARK(BM_DestructNonSooTableOneElement);
+
 void BM_ReserveStringTable(benchmark::State& state) {
   constexpr size_t kBatchSize = 1024;
   size_t reserve_size = static_cast<size_t>(state.range(0));
@@ -594,6 +705,20 @@ void BM_DropDeletes(benchmark::State& state) {
 }
 BENCHMARK(BM_DropDeletes);
 
+void BM_TransparentFind(benchmark::State& state) {
+  TransparentIntTable table;
+  for (int i = 0; i < 10000; ++i) {
+    table.insert(i);
+  }
+  while (state.KeepRunningBatch(10000)) {
+    for (int i = 0; i < 10000; ++i) {
+      auto it = table.find(MyInt{i});
+      benchmark::DoNotOptimize(it);
+    }
+  }
+}
+BENCHMARK(BM_TransparentFind);
+
 void BM_Resize(benchmark::State& state) {
   // For now just measure a small cheap hash table since we
   // are mostly interested in the overhead of type-erasure
@@ -611,6 +736,44 @@ void BM_Resize(benchmark::State& state) {
   }
 }
 BENCHMARK(BM_Resize);
+
+template <class Table>
+void BM_Rehash(benchmark::State& state) {
+  const size_t num_elements = static_cast<size_t>(state.range(0));
+  // Use enough distinct random-key tables that the branch predictor cannot
+  // memorize collision outcomes across the 5-bit per-table seed.
+  const size_t batch_size = std::max<size_t>(1, 16384 / num_elements);
+  absl::BitGen rng;
+  std::vector<Table> tables(batch_size);
+  for (Table& t : tables) {
+    t.reserve(num_elements);
+    while (t.size() < num_elements) {
+      const int64_t x = static_cast<int64_t>(absl::Uniform<uint64_t>(rng));
+      if constexpr (std::is_same_v<Table, IntArrayTable>) {
+        t.insert(std::array<int64_t, 3>{x, x ^ 0x5555555555555555LL, x * 3});
+      } else {
+        t.insert(x);
+      }
+    }
+  }
+  while (
+      state.KeepRunningBatch(static_cast<int64_t>(batch_size * num_elements))) {
+    for (Table& t : tables) {
+      benchmark::DoNotOptimize(t);
+      t.rehash(0);
+    }
+  }
+}
+BENCHMARK_TEMPLATE(BM_Rehash, RelocatableIntTable)
+    ->Arg(48)
+    ->Arg(64)
+    ->Arg(108)
+    ->Arg(256)
+    ->Arg(440)
+    ->Arg(2048)
+    ->Arg(3500);
+BENCHMARK_TEMPLATE(BM_Rehash, IntArrayTable)->Arg(108)->Arg(440)->Arg(3500);
+BENCHMARK_TEMPLATE(BM_Rehash, IntTable)->Arg(64)->Arg(108)->Arg(440)->Arg(3500);
 
 void BM_EraseIf(benchmark::State& state) {
   int64_t num_elements = state.range(0);

@@ -1,4 +1,3 @@
-//
 // Copyright 2026 The Abseil Authors.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -13,22 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "absl/base/internal/hardening.h"
+#include "absl/container/internal/btree.h"
 
-#include <atomic>
+#include <cstdint>
 
+#include "absl/base/attributes.h"
 #include "absl/base/config.h"
-#include "absl/base/macros.h"
 
 namespace absl {
 ABSL_NAMESPACE_BEGIN
+namespace container_internal {
 
-namespace base_internal {
+ABSL_CONST_INIT ABSL_DLL const BtreeEmptyNode<uint8_t> kBtreeEmptyNode8{};
+ABSL_CONST_INIT ABSL_DLL const BtreeEmptyNode<uint16_t> kBtreeEmptyNode16{};
 
-void SetAbslHardeningEnabled([[maybe_unused]] bool enabled) {
-}
-
-}  // namespace base_internal
-
+}  // namespace container_internal
 ABSL_NAMESPACE_END
 }  // namespace absl

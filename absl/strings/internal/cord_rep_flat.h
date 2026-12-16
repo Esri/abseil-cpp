@@ -15,14 +15,17 @@
 #ifndef ABSL_STRINGS_INTERNAL_CORD_REP_FLAT_H_
 #define ABSL_STRINGS_INTERNAL_CORD_REP_FLAT_H_
 
+#include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 
+#include "absl/base/attributes.h"
 #include "absl/base/config.h"
 #include "absl/base/macros.h"
 #include "absl/strings/internal/cord_internal.h"
+#include "absl/strings/string_view.h"
 
 namespace absl {
 ABSL_NAMESPACE_BEGIN
@@ -109,7 +112,7 @@ struct CordRepFlat : public CordRep {
 
   // Creates a new flat node.
   template <size_t max_flat_size, typename... Args>
-  static CordRepFlat* NewImpl(size_t len, Args... args ABSL_ATTRIBUTE_UNUSED) {
+  static CordRepFlat* NewImpl(size_t len, Args... args [[maybe_unused]]) {
     if (len <= kMinFlatLength) {
       len = kMinFlatLength;
     } else if (len > max_flat_size - kFlatOverhead) {
@@ -160,7 +163,9 @@ struct CordRepFlat : public CordRep {
   static CordRepFlat* Create(absl::string_view data, size_t extra = 0) {
     assert(data.size() <= kMaxFlatLength);
     CordRepFlat* flat = New(data.size() + (std::min)(extra, kMaxFlatLength));
-    memcpy(flat->Data(), data.data(), data.size());
+    ABSL_HARDENING_ASSERT(data.size() <= flat->Capacity());
+    // Avoid pulling absl/algorithm/container.h into this low-level header.
+    std::copy(data.begin(), data.end(), flat->Data());
     flat->length = data.size();
     return flat;
   }

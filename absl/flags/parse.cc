@@ -29,10 +29,6 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#endif
-
 #include "absl/algorithm/container.h"
 #include "absl/base/attributes.h"
 #include "absl/base/config.h"
@@ -50,6 +46,7 @@
 #include "absl/flags/reflection.h"
 #include "absl/flags/usage.h"
 #include "absl/flags/usage_config.h"
+#include "absl/numeric/int128.h"
 #include "absl/strings/ascii.h"
 #include "absl/strings/internal/damerau_levenshtein_distance.h"
 #include "absl/strings/str_cat.h"
@@ -57,6 +54,10 @@
 #include "absl/strings/string_view.h"
 #include "absl/strings/strip.h"
 #include "absl/synchronization/mutex.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 // --------------------------------------------------------------------
 
@@ -213,7 +214,8 @@ bool ArgsList::ReadFromFlagfile(const std::string& flag_file_name) {
 
   while (std::getline(flag_file, line)) {
     line_number++;
-    absl::string_view stripped = absl::StripLeadingAsciiWhitespace(line);
+    absl::string_view stripped =
+        absl::StripLeadingAsciiWhitespace(absl::StripSuffix(line, "\r"));
 
     if (stripped.empty() || stripped[0] == '#') {
       // Comment or empty line; just ignore.

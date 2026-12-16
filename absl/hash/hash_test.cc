@@ -25,6 +25,7 @@
 #include <initializer_list>
 #include <ios>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -34,6 +35,7 @@
 #include <tuple>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -41,15 +43,16 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "absl/base/config.h"
+#include "absl/base/optimization.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/hash/hash_testing.h"
 #include "absl/hash/internal/hash_test.h"
 #include "absl/hash/internal/spy_hash_state.h"
-#include "absl/memory/memory.h"
-#include "absl/meta/type_traits.h"
 #include "absl/numeric/bits.h"
+#include "absl/strings/cord.h"
 #include "absl/strings/cord_test_helpers.h"
+#include "absl/strings/escaping.h"
 #include "absl/strings/string_view.h"
 
 #ifdef ABSL_INTERNAL_STD_FILESYSTEM_PATH_HASH_AVAILABLE
@@ -923,10 +926,23 @@ template <
     typename H, InvokeTag... Tags,
     typename = typename EnableIfContained<InvokeTag::kHashValue, Tags...>::type>
 H AbslHashValue(H state, CustomHashType<Tags...> t) {
-  static_assert(MinTag<Tags...>::value == InvokeTag::kHashValue, "");
+  static_assert(MinTag<Tags...>::value == InvokeTag::kHashValue);
   return H::combine(std::move(state),
                     t.value + static_cast<int>(InvokeTag::kHashValue));
 }
+
+struct NonTriviallyCopyableUniquelyRepresented {
+  uintptr_t v;
+  explicit NonTriviallyCopyableUniquelyRepresented(uintptr_t v) : v(v) {}
+  // NOLINTNEXTLINE(modernize-use-equals-default)
+  NonTriviallyCopyableUniquelyRepresented(
+      const NonTriviallyCopyableUniquelyRepresented& other)
+      : v(other.v) {}
+  friend bool operator==(const NonTriviallyCopyableUniquelyRepresented& a,
+                         const NonTriviallyCopyableUniquelyRepresented& b) {
+    return a.v == b.v;
+  }
+};
 
 }  // namespace
 
@@ -937,6 +953,10 @@ template <InvokeTag... Tags>
 struct is_uniquely_represented<
     CustomHashType<Tags...>,
     typename EnableIfContained<InvokeTag::kUniquelyRepresented, Tags...>::type>
+    : std::true_type {};
+
+template <>
+struct is_uniquely_represented<NonTriviallyCopyableUniquelyRepresented>
     : std::true_type {};
 }  // namespace hash_internal
 ABSL_NAMESPACE_END
@@ -949,7 +969,7 @@ struct hash<CustomHashType<Tags...>> {
   template <InvokeTag... TagsIn, typename = typename EnableIfContained<
                                      InvokeTag::kLegacyHash, TagsIn...>::type>
   size_t operator()(CustomHashType<TagsIn...> t) const {
-    static_assert(MinTag<Tags...>::value == InvokeTag::kLegacyHash, "");
+    static_assert(MinTag<Tags...>::value == InvokeTag::kLegacyHash);
     return t.value + static_cast<int>(InvokeTag::kLegacyHash);
   }
 };
@@ -962,7 +982,7 @@ struct hash<CustomHashType<Tags...>> {
   template <InvokeTag... TagsIn, typename = typename EnableIfContained<
                                      InvokeTag::kStdHash, TagsIn...>::type>
   size_t operator()(CustomHashType<TagsIn...> t) const {
-    static_assert(MinTag<Tags...>::value == InvokeTag::kStdHash, "");
+    static_assert(MinTag<Tags...>::value == InvokeTag::kStdHash);
     return t.value + static_cast<int>(InvokeTag::kStdHash);
   }
 };
@@ -1041,10 +1061,10 @@ struct StructWithPadding {
 
 static_assert(sizeof(StructWithPadding) > sizeof(char) + sizeof(int),
               "StructWithPadding doesn't have padding");
-static_assert(std::is_standard_layout_v<StructWithPadding>, "");
+static_assert(std::is_standard_layout_v<StructWithPadding>);
 
 // This check has to be disabled because libstdc++ doesn't support it.
-// static_assert(std::is_trivially_constructible_v<StructWithPadding>, "");
+// static_assert(std::is_trivially_constructible_v<StructWithPadding>);
 
 template <typename T>
 struct ArraySlice {
@@ -1116,7 +1136,15 @@ TEST(IsUniquelyRepresentedTest, SanityTest) {
   EXPECT_TRUE(is_uniquely_represented<unsigned char>::value);
   EXPECT_TRUE(is_uniquely_represented<int>::value);
   EXPECT_FALSE(is_uniquely_represented<bool>::value);
-  EXPECT_FALSE(is_uniquely_represented<int*>::value);
+  EXPECT_TRUE(is_uniquely_represented<int*>::value);
+}
+
+TEST(IsUniquelyRepresentedTest, NonTriviallyCopyableInFlatHashMap) {
+  absl::flat_hash_map<NonTriviallyCopyableUniquelyRepresented, int> m;
+  m[NonTriviallyCopyableUniquelyRepresented{1}] = 10;
+  m.emplace(NonTriviallyCopyableUniquelyRepresented{2}, 20);
+  EXPECT_EQ(m.find(NonTriviallyCopyableUniquelyRepresented{1})->second, 10);
+  EXPECT_EQ(m[NonTriviallyCopyableUniquelyRepresented{2}], 20);
 }
 
 struct IntAndString {
@@ -1259,6 +1287,29 @@ TEST(HashOf, DoubleSignCollision) {
   EXPECT_NE(absl::HashOf(-1.0), absl::HashOf(1.0));
 }
 
+TEST(HashOf, NonLinearUnderXor) {
+  size_t non_cancelling = 0;
+  for (uint64_t i = 0; i < 100; ++i) {
+    const uint64_t k1 = i * 4 + 1;
+    const uint64_t k2 = i * 4 + 2;
+    const uint64_t v1 = i * 4 + 3;
+    const uint64_t v2 = i * 4 + 4;
+    if ((absl::HashOf(k1, v1) ^ absl::HashOf(k2, v2)) !=
+        (absl::HashOf(k1, v2) ^ absl::HashOf(k2, v1))) {
+      ++non_cancelling;
+    }
+  }
+  EXPECT_GE(non_cancelling, 95u);
+}
+
+TEST(HashOf, ContainerLengthMixedNonLinearly) {
+  absl::flat_hash_set<size_t> diffs;
+  for (uint64_t k = 0; k < 100; ++k) {
+    diffs.insert(absl::HashOf(std::set<uint64_t>{k}) - absl::HashOf(k));
+  }
+  EXPECT_GE(diffs.size(), 95u);
+}
+
 // Test for collisions in short strings if PrecombineLengthMix is low quality.
 TEST(PrecombineLengthMix, ShortStringCollision) {
 #if defined(__wasm__)
@@ -1267,23 +1318,27 @@ TEST(PrecombineLengthMix, ShortStringCollision) {
 #if defined(__ANDROID__) && defined(__arm__)
   GTEST_SKIP() << "Fails on 32-bit Android due to layout changes.";
 #endif
-  std::string s1 = "00";
-  std::string s2 = "000";
   constexpr char kMinChar = 0;
-  constexpr char kMaxChar = 32;
-  for (s1[0] = kMinChar; s1[0] < kMaxChar; ++s1[0]) {
-    for (s1[1] = kMinChar; s1[1] < kMaxChar; ++s1[1]) {
-      for (s2[0] = kMinChar; s2[0] < kMaxChar; ++s2[0]) {
-        for (s2[1] = kMinChar; s2[1] < kMaxChar; ++s2[1]) {
-          for (s2[2] = kMinChar; s2[2] < kMaxChar; ++s2[2]) {
-            ASSERT_NE(absl::HashOf(s1), absl::HashOf(s2))
-                << "s1[0]: " << static_cast<int>(s1[0])
-                << "; s1[1]: " << static_cast<int>(s1[1])
-                << "; s2[0]: " << static_cast<int>(s2[0])
-                << "; s2[1]: " << static_cast<int>(s2[1])
-                << "; s2[2]: " << static_cast<int>(s2[2]);
-          }
-        }
+  constexpr char kMaxChar = sizeof(size_t) * 4;
+  // We use standard map to avoid the second dependency on the same hash.
+  std::map<size_t, std::string> hashes;
+  {
+    std::string s1 = "00";
+    for (s1[0] = kMinChar; s1[0] < kMaxChar; ++s1[0]) {
+      for (s1[1] = kMinChar; s1[1] < kMaxChar; ++s1[1]) {
+        auto [it, inserted] = hashes.insert({absl::HashOf(s1), s1});
+        ASSERT_TRUE(inserted) << "Collision found for " << absl::CEscape(s1)
+                              << " and " << absl::CEscape(it->second);
+      }
+    }
+  }
+  std::string s2 = "000";
+  for (s2[0] = kMinChar; s2[0] < kMaxChar; ++s2[0]) {
+    for (s2[1] = kMinChar; s2[1] < kMaxChar; ++s2[1]) {
+      for (s2[2] = kMinChar; s2[2] < kMaxChar; ++s2[2]) {
+        auto [it, inserted] = hashes.insert({absl::HashOf(s2), s2});
+        ASSERT_TRUE(inserted) << "Collision found for " << absl::CEscape(s2)
+                              << " and " << absl::CEscape(it->second);
       }
     }
   }
@@ -1305,10 +1360,18 @@ TEST(SwisstableCollisions, DoubleRange) {
 TEST(SwisstableCollisions, LowEntropyStrings) {
   constexpr char kMinChar = 0;
   constexpr char kMaxChar = 64;
+  // Scale the probe limit inversely with Group::kWidth so the test asserts a
+  // consistent bound on the number of probed slots across architectures.
+  constexpr size_t kMaxProbes =
+      64 * 16 / absl::container_internal::Group::kWidth;
   // These sizes cover the different hashing cases.
   for (size_t size : {8u, 16u, 32u, 64u, 128u}) {
     for (size_t b = 0; b < size - 1; ++b) {
-      absl::flat_hash_set<std::string> set;
+      // Pre-reserve table capacity so the test measures hash distribution
+      // quality under standard load factors, avoiding probe length spikes
+      // caused by near-maximum load factors right before incremental resizing.
+      absl::flat_hash_set<std::string> set(
+          size_t{kMaxChar - kMinChar} * size_t{kMaxChar - kMinChar});
       std::string s(size, '\0');
       for (char c1 = kMinChar; c1 < kMaxChar; ++c1) {
         for (char c2 = kMinChar; c2 < kMaxChar; ++c2) {
@@ -1316,7 +1379,7 @@ TEST(SwisstableCollisions, LowEntropyStrings) {
           s[b + 1] = c2;
           set.insert(s);
           ASSERT_LT(HashtableDebugAccess<decltype(set)>::GetNumProbes(set, s),
-                    64)
+                    kMaxProbes)
               << "size: " << size << "; bit: " << b;
         }
       }
@@ -1329,14 +1392,265 @@ TEST(SwisstableCollisions, LowEntropyStrings) {
 TEST(SwisstableCollisions, LowEntropyInts) {
   constexpr int kSizeTBits = sizeof(size_t) * 8;
   for (int bit = 0; bit < kSizeTBits; ++bit) {
-    absl::flat_hash_set<size_t> set;
-    for (size_t i = 0; i < 128 * 1024; ++i) {
+    // Pre-reserve table capacity so the test measures hash distribution
+    // quality under standard load factors, avoiding probe length spikes
+    // caused by near-maximum load factors right before incremental resizing.
+    const size_t kNumElements = 128 * 1024;
+    absl::flat_hash_set<size_t> set(kNumElements);
+    for (size_t i = 0; i < kNumElements; ++i) {
       size_t v = absl::rotl(i, bit);
       set.insert(v);
       ASSERT_LT(HashtableDebugAccess<decltype(set)>::GetNumProbes(set, v), 48)
           << bit << " " << i;
     }
   }
+}
+
+enum class SaltPattern { kNoSalt, kSaltBefore, kSaltAfter };
+
+std::string SaltPatternName(
+    const testing::TestParamInfo<SaltPattern>& info) {
+  switch (info.param) {
+    case SaltPattern::kNoSalt:
+      return "NoSalt";
+    case SaltPattern::kSaltBefore:
+      return "SaltBefore";
+    case SaltPattern::kSaltAfter:
+      return "SaltAfter";
+  }
+  ABSL_UNREACHABLE();
+}
+
+template <typename Key>
+size_t HashWithSalt(SaltPattern pattern, const Key& key, size_t salt) {
+  switch (pattern) {
+    case SaltPattern::kNoSalt:
+      return absl::HashOf(key);
+    case SaltPattern::kSaltBefore:
+      return absl::HashOf(salt, key);
+    case SaltPattern::kSaltAfter:
+      return absl::HashOf(key, salt);
+  }
+  ABSL_UNREACHABLE();
+}
+
+class ShardedHashTest : public testing::TestWithParam<SaltPattern> {};
+
+// Test that sharding with absl::HashOf avoids excessive collisions in a
+// flat_hash_set regardless of salt placement.
+TEST_P(ShardedHashTest, SwisstableCollisions) {
+  static constexpr size_t kSalt = 42;
+  static constexpr size_t kNumShards = 1024;
+  static constexpr size_t kNumElements = 1024;
+  static constexpr size_t kMaxProbes =
+      16 * 16 / absl::container_internal::Group::kWidth;
+  auto check = [&](auto make_key) {
+    using Key = decltype(make_key(size_t{0}));
+    absl::flat_hash_set<Key> set(kNumElements);
+    for (size_t i = 0; set.size() < kNumElements; ++i) {
+      Key key = make_key(i);
+      if (HashWithSalt(GetParam(), key, kSalt) % kNumShards == 0) {
+        set.insert(key);
+        ASSERT_LT(HashtableDebugAccess<decltype(set)>::GetNumProbes(set, key),
+                  kMaxProbes)
+            << i;
+      }
+    }
+  };
+  check([](size_t i) -> uint64_t { return i; });
+  check([](size_t i) -> const void* {
+    return reinterpret_cast<const void*>(uintptr_t{0x100000} + i * 8);
+  });
+  check([](size_t i) {
+    return std::pair<uint64_t, uint64_t>{i, i * 0x9e3779b97f4a7c15ULL};
+  });
+}
+
+// Test that two-level sharding distributes keys across second-level buckets.
+TEST_P(ShardedHashTest, MultiLevelIndependence) {
+  constexpr size_t kBuckets = 64;
+  constexpr size_t kSamples = 2048;
+  const SaltPattern level1_pattern = GetParam() == SaltPattern::kNoSalt
+                                         ? SaltPattern::kSaltBefore
+                                         : GetParam();
+  std::array<size_t, kBuckets> counts = {};
+  for (uint64_t key = 0, collected = 0; collected < kSamples; ++key) {
+    if (HashWithSalt(GetParam(), key, /*salt=*/0) % kBuckets != 0) continue;
+    ++counts[HashWithSalt(level1_pattern, key, /*salt=*/1) % kBuckets];
+    ++collected;
+  }
+  EXPECT_THAT(counts,
+              testing::Each(testing::AllOf(
+                  testing::Gt(0u), testing::Lt(4 * kSamples / kBuckets))));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    SaltPatterns, ShardedHashTest,
+    testing::Values(SaltPattern::kNoSalt, SaltPattern::kSaltBefore,
+                    SaltPattern::kSaltAfter),
+    SaltPatternName);
+
+struct NameView {
+  absl::string_view first;
+  absl::string_view last;
+
+  friend bool operator==(const NameView& lhs, const NameView& rhs) {
+    return lhs.first == rhs.first && lhs.last == rhs.last;
+  }
+
+  template <typename H>
+  friend H AbslHashValue(H h, const NameView& name) {
+    return H::combine(std::move(h), name.first, name.last);
+  }
+};
+
+struct Name {
+  std::string first;
+  std::string last;
+
+  friend bool operator==(const Name& lhs, const Name& rhs) {
+    return lhs.first == rhs.first && lhs.last == rhs.last;
+  }
+
+  operator NameView() const { return NameView{first, last}; }  // NOLINT
+
+  template <typename H>
+  friend H AbslHashValue(H h, const Name& name) {
+    return H::combine(std::move(h), name.first, name.last);
+  }
+
+  using absl_container_hash = absl::TransparentHash<NameView, Name>;
+};
+
+template <typename NameHash>
+class TransparentHashTest : public testing::Test {};
+
+using NameHashTypes =
+    testing::Types<absl::TransparentHash<Name, NameView>,
+                   absl::TransparentHash<Name, Name, NameView>,
+                   absl::TransparentHash<Name, NameView, Name>,
+                   absl::TransparentHash<Name, NameView, Name, NameView>,
+                   absl::TransparentHash<Name, NameView, Name, NameView, Name,
+                                         NameView, Name>>;
+TYPED_TEST_SUITE(TransparentHashTest, NameHashTypes);
+
+TYPED_TEST(TransparentHashTest, BasicUsage) {
+  using NameHash = TypeParam;
+  static_assert(std::is_same_v<typename NameHash::is_transparent, void>);
+
+  EXPECT_FALSE((std::is_convertible_v<NameHash, absl::Hash<Name>>));
+  EXPECT_FALSE((std::is_convertible_v<NameHash, absl::Hash<NameView>>));
+
+  EXPECT_EQ(NameHash{}(Name{"John", "Doe"}),
+            NameHash{}(NameView{"John", "Doe"}));
+
+  EXPECT_TRUE(absl::VerifyTypeImplementsAbslHashCorrectly(std::make_tuple(
+      Name{"John", "Doe"}, NameView{"John", "Doe"}, Name{"Jack", "Doe"},
+      NameView{"Jack", "Doe"}, Name{"John", "Smith"}, NameView{"John", "Smith"},
+      Name{"Jack", "Smith"}, NameView{"Jack", "Smith"})));
+
+  absl::flat_hash_set<Name, NameHash, std::equal_to<>> set;
+  set.insert(Name{"John", "Doe"});
+  EXPECT_TRUE(set.contains(NameView{"John", "Doe"}));
+  EXPECT_TRUE(set.contains(Name{"John", "Doe"}));
+
+  std::unordered_set<Name, NameHash, std::equal_to<>> std_set;
+  std_set.insert(Name{"John", "Doe"});
+  EXPECT_TRUE(std_set.find(Name{"John", "Doe"}) != std_set.end());
+}
+
+TEST(HashTest, TransparentHashDefaultLookUp) {
+  absl::flat_hash_set<Name> set;
+  set.insert(Name{"John", "Doe"});
+  EXPECT_TRUE(set.contains(NameView{"John", "Doe"}));
+  EXPECT_TRUE(set.contains(Name{"John", "Doe"}));
+}
+
+struct MyString {
+  std::string s;
+
+  MyString() = default;
+  explicit MyString(absl::string_view s) : s(s) {}
+  explicit MyString(const char* s) : s(s) {}
+
+  template <typename H>
+  friend H AbslHashValue(H h, const MyString& s) {
+    return H::combine(std::move(h), s.s);
+  }
+
+  friend bool operator==(const MyString& lhs, const MyString& rhs) {
+    return lhs.s == rhs.s;
+  }
+  friend bool operator==(const MyString& lhs, absl::string_view rhs) {
+    return lhs.s == rhs;
+  }
+  friend bool operator==(absl::string_view lhs, const MyString& rhs) {
+    return lhs == rhs.s;
+  }
+};
+
+TEST(HashTest, TransparentHashDefaultLookUpAllowsImplicitCasting) {
+  EXPECT_EQ(
+      absl::Hash<absl::string_view>()("a"),
+      absl::TransparentHash<absl::string_view>()("a")
+  );
+  absl::flat_hash_set<std::string, absl::TransparentHash<absl::string_view>>
+      set;
+  set.insert("a");
+  EXPECT_TRUE(set.contains("a"));
+}
+
+TEST(HashTest, TransparentHashDefaultLookUpAllowsImplicitCastingMultiArg) {
+  using TestHash =
+      absl::TransparentHash<absl::string_view, MyString>;
+  EXPECT_EQ(absl::Hash<absl::string_view>()("a"), TestHash()("a"));
+  absl::flat_hash_set<MyString, TestHash, std::equal_to<>> set;
+  set.emplace("a");
+  EXPECT_TRUE(set.contains("a"));
+}
+
+struct Unhashable {};
+
+template <typename Hasher>
+class TransparentPoisonedHashTest : public testing::Test {};
+
+using TransparentPoisonedHashTypes =
+    testing::Types<absl::TransparentHash<Unhashable>,
+                   absl::TransparentHash<Unhashable, Unhashable>,
+                   absl::TransparentHash<int, Unhashable>,
+                   absl::TransparentHash<int, Unhashable, int>,
+                   absl::TransparentHash<int, Unhashable, int, Unhashable>>;
+TYPED_TEST_SUITE(TransparentPoisonedHashTest, TransparentPoisonedHashTypes);
+
+TYPED_TEST(TransparentPoisonedHashTest, PoisonHash) {
+  using Hasher = TypeParam;
+  EXPECT_FALSE(std::is_default_constructible_v<Hasher>);
+  EXPECT_FALSE(std::is_copy_constructible_v<Hasher>);
+  EXPECT_FALSE(std::is_move_constructible_v<Hasher>);
+  EXPECT_FALSE(std::is_copy_assignable_v<Hasher>);
+  EXPECT_FALSE(std::is_move_assignable_v<Hasher>);
+#if !defined(__GNUC__) || defined(__clang__)
+  // TODO(b/144368551): As of GCC 8.4 this does not compile.
+  EXPECT_FALSE(IsAggregateInitializable<Hasher>::value);
+#endif
+}
+
+struct RecursiveHashableType {
+  template <typename H>
+  friend H AbslHashValue(H h, const RecursiveHashableType& v) {
+    return H::combine(std::move(h), v.children);
+  }
+  friend bool operator==(const RecursiveHashableType& a,
+                         const RecursiveHashableType& b) {
+    return a.children == b.children;
+  }
+  absl::flat_hash_set<RecursiveHashableType> children;
+};
+
+TEST(HashTest, IncompleteRecursiveTypeInFlatHashSet) {
+  RecursiveHashableType root;
+  root.children.emplace();
+  EXPECT_EQ(absl::HashOf(root), absl::HashOf(root));
 }
 
 }  // namespace

@@ -47,6 +47,7 @@
 
 #include "absl/base/attributes.h"
 #include "absl/base/call_once.h"
+#include "absl/base/config.h"
 #include "absl/base/nullability.h"
 #include "absl/meta/type_traits.h"
 #include "absl/status/internal/statusor_internal.h"
@@ -58,6 +59,16 @@
 #include "absl/types/span.h"
 #include "absl/types/variant.h"
 #include "absl/utility/utility.h"
+
+#if defined(_MSC_VER) && !defined(__NVCC__)
+// absl::StatusOr<T> has several empty base classes. By default the Microsoft
+// C++ ABI allocates storage for some of them, which makes
+// sizeof(absl::StatusOr<T>) larger than under every other ABI. This declspec
+// makes the empty base classes take up no storage
+#define ABSL_INTERNAL_STATUSOR_DECLSPEC __declspec(empty_bases)
+#else
+#define ABSL_INTERNAL_STATUSOR_DECLSPEC
+#endif
 
 namespace absl {
 ABSL_NAMESPACE_BEGIN
@@ -196,12 +207,13 @@ class ABSL_MUST_USE_RESULT StatusOr;
 //    return Foo(arg);
 //  }
 template <typename T>
-class StatusOr : private internal_statusor::OperatorBase<T>,
-                 private internal_statusor::StatusOrData<T>,
-                 private internal_statusor::CopyCtorBase<T>,
-                 private internal_statusor::MoveCtorBase<T>,
-                 private internal_statusor::CopyAssignBase<T>,
-                 private internal_statusor::MoveAssignBase<T> {
+class ABSL_INTERNAL_STATUSOR_DECLSPEC StatusOr
+    : private internal_statusor::OperatorBase<T>,
+      private internal_statusor::StatusOrData<T>,
+      private internal_statusor::CopyCtorBase<T>,
+      private internal_statusor::MoveCtorBase<T>,
+      private internal_statusor::CopyAssignBase<T>,
+      private internal_statusor::MoveAssignBase<T> {
 #ifndef SWIG
   static_assert(!std::is_rvalue_reference_v<T>,
                 "rvalue references are not yet supported.");
@@ -723,7 +735,7 @@ template <typename T,
           std::enable_if_t<absl::HasOstreamOperator<T>::value, int> = 0>
 std::ostream& operator<<(std::ostream& os, const StatusOr<T>& status_or) {
   if (status_or.ok()) {
-    os << status_or.value();
+    os << *status_or;
   } else {
     os << internal_statusor::StringifyRandom::OpenBrackets()
        << status_or.status()
@@ -740,7 +752,7 @@ template <typename Sink, typename T,
           std::enable_if_t<absl::HasAbslStringify<T>::value, int> = 0>
 void AbslStringify(Sink& sink, const StatusOr<T>& status_or) {
   if (status_or.ok()) {
-    absl::Format(&sink, "%v", status_or.value());
+    absl::Format(&sink, "%v", *status_or);
   } else {
     absl::Format(&sink, "%s%v%s",
                  internal_statusor::StringifyRandom::OpenBrackets(),
@@ -806,5 +818,7 @@ void StatusOr<T>::IgnoreError() const {
 
 ABSL_NAMESPACE_END
 }  // namespace absl
+
+#undef ABSL_INTERNAL_STATUSOR_DECLSPEC
 
 #endif  // ABSL_STATUS_STATUSOR_H_
